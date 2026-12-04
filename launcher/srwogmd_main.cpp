@@ -318,6 +318,13 @@ struct PrepareArgs {
     bool check_imports = false;
 };
 
+void ensure_data_layout(const fs::path& data_dir) {
+    fs::create_directories(data_dir / L"saves");
+    fs::create_directories(data_dir / L"logs");
+    fs::create_directories(data_dir / L"cache");
+    ensure_default_settings(data_dir / L"settings.ini");
+}
+
 int run_prepare(const PrepareArgs& args) {
     const fs::path build_dir = args.data / L"build";
     const fs::path stamp_path = build_dir / L"build-stamp.json";
@@ -363,6 +370,7 @@ int run_prepare(const PrepareArgs& args) {
               << "  \"has_update_101\": " << (has_101 ? "true" : "false") << ",\n"
               << "  \"eboot_sha256\": \"" << eb_sha << "\"\n"
               << "}\n";
+        ensure_data_layout(args.data);
         write_file_atomic(stamp_path, stamp.str());
         emit_progress(1.00, "Build complete");
         return EXIT_OK;
@@ -481,6 +489,7 @@ int run_prepare(const PrepareArgs& args) {
               << "  \"has_update_101\": " << (has_101 ? "true" : "false") << ",\n"
               << "  \"eboot_sha256\": \"" << eb_sha << "\"\n"
               << "}\n";
+        ensure_data_layout(args.data);
         write_file_atomic(stamp_path, stamp.str());
         emit_progress(1.00, "Build complete");
         return EXIT_OK;
@@ -557,6 +566,8 @@ int run_prepare(const PrepareArgs& args) {
           << "  \"has_update_101\": " << (has_101 ? "true" : "false") << ",\n"
           << "  \"eboot_sha256\": \"" << eb_sha << "\"\n"
           << "}\n";
+    ensure_data_layout(args.data);
+
     // Write completion stamp as the VERY LAST atomic operation!
     write_file_atomic(stamp_path, stamp.str());
 
@@ -586,11 +597,8 @@ int run_game(const fs::path& data_dir, bool check_imports, bool cpu_only) {
     }
 
     // Ensure persistent writable directories live strictly inside {data}
-    fs::create_directories(data_dir / L"saves");
-    fs::create_directories(data_dir / L"logs");
-    fs::create_directories(data_dir / L"cache");
+    ensure_data_layout(data_dir);
     const fs::path ini_path = data_dir / L"settings.ini";
-    ensure_default_settings(ini_path);
 
     auto cfg = parse_ini(ini_path);
     const std::wstring exe_dir = executable_dir().wstring();

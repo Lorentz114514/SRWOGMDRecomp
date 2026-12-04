@@ -1,18 +1,22 @@
-name: Windows x64 Build & RecompLauncher Release
+name: CI & Release
 
 on:
   push:
-    branches: [main]
-    tags: ["v*"]
+    branches: [ main, master ]
+    tags: [ 'v*', 'V*' ]
   pull_request:
-    branches: [main]
+    branches: [ main, master ]
   workflow_dispatch:
 
 permissions:
   contents: write
 
+env:
+  PROJECT_NAME: SRWOGMDRecomp
+
 jobs:
   build-windows:
+    name: Build Windows x64 Release
     runs-on: windows-latest
     defaults:
       run:
@@ -22,7 +26,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Zero-Copyrighted-Asset Gate
+      - name: Zero-Copyrighted-Asset Gate (Repository)
         run: |
           $forbidden = @('*.pkg', '*.psarc', '*.cpk', '*.iso', '*.bin', '*.prx', '*.sprx', '*.self', '*.sav', 'param.sfo', 'prod.keys', 'title.keys')
           $hits = Get-ChildItem -Path . -Recurse -File -Include $forbidden | Where-Object {
@@ -32,7 +36,7 @@ jobs:
             $hits | Format-Table FullName -AutoSize
             throw "Forbidden copyrighted game assets detected in repository!"
           }
-          Write-Host "Zero-asset audit passed."
+          Write-Host "Repository zero-asset audit passed."
 
       - name: Setup MSYS2 CLANG64 Toolchain
         uses: msys2/setup-msys2@v2
@@ -45,6 +49,9 @@ jobs:
             mingw-w64-clang-x86_64-ninja
             mingw-w64-clang-x86_64-clang
             mingw-w64-clang-x86_64-lld
+            mingw-w64-clang-x86_64-fmt
+            mingw-w64-clang-x86_64-robin-map
+            mingw-w64-clang-x86_64-pkgconf
             mingw-w64-clang-x86_64-sdl3
             mingw-w64-clang-x86_64-ffmpeg
             mingw-w64-clang-x86_64-zydis
@@ -55,7 +62,6 @@ jobs:
             mingw-w64-clang-x86_64-glslang
             mingw-w64-clang-x86_64-spirv-headers
             mingw-w64-clang-x86_64-spirv-tools
-            mingw-w64-clang-x86_64-miniz
             mingw-w64-clang-x86_64-vulkan-memory-allocator
             mingw-w64-clang-x86_64-llvm
 
@@ -68,21 +74,76 @@ jobs:
             -DCMAKE_CXX_COMPILER=clang++
           cmake --build out/gpu --target ps4rt srwogmd-launcher -j 4
 
-      - name: Stage Windows Dist & Validate Manifest Schema
+      - name: Build and stage files into release_stage/
         run: |
           $env:PATH = "C:\msys64\clang64\bin;C:\msys64\usr\bin;$env:SystemRoot\System32;$env:SystemRoot"
-          $tag = if ($env:GITHUB_REF_NAME -like 'v*') { $env:GITHUB_REF_NAME } else { 'ci' }
-          $zip = "release-artifacts\SRWOGMDRecomp-$tag-Windows-x64.zip"
-          .\scripts\package-windows.ps1 -BuildDir out/gpu -ToolchainBin C:\msys64\clang64\bin -OutDir dist -ZipPath $zip
-          Copy-Item -Path recomplauncher.json -Destination release-artifacts\recomplauncher.json -Force
-          python -m pip install --quiet jsonschema
-          Invoke-WebRequest -Uri "https://recomplauncher.com/schema/recomplauncher.json" -OutFile "schema.json"
-          python -c "import json, jsonschema; jsonschema.Draft7Validator(json.load(open('schema.json', encoding='utf-8'))).validate(json.load(open('dist/recomplauncher.json', encoding='utf-8'))); print('SCHEMA PASSED!')"
+          .\scripts\package-windows.ps1 -BuildDir out/gpu -ToolchainBin C:\msys64\clang64\bin -OutDir release_stage
 
-      - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Stamp repository slug & verify BYOG compliance
+        run: |
+          $manifestPath = "release_stage/recomplauncher.json"
+          if (-not (Test-Path $manifestPath)) {
+            throw "recomplauncher.json missing from release_stage!"
+          }
+
+          # Auto-stamp real Owner/Repo slug (UTF-8 without BOM)
+          $jsonObj = Get-Content $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+          $jsonObj.repo = "${{ github.repository }}"
+          $updatedJson = $jsonObj | ConvertTo-Json -Depth 20
+          [System.IO.File]::WriteAllText((Resolve-Path $manifestPath), $updatedJson, [System.Text.UTF8Encoding]::new($false))
+
+          foreach ($req in @(
+            "release_stage/$($env:PROJECT_NAME).exe",
+            "release_stage/bin/srwogmd_runtime.exe"
+          )) {
+            if (-not (Test-Path $req)) {
+              throw "Required build artifact missing: $req"
+            }
+          }
+
+          $forbidden = Get-ChildItem -Path release_stage -Recurse -File -Include `
+            *.pkg,*.iso,*.chd,*.rvz,*.xex,*.xbe,*.nsp,*.xci,*.z64,*.n64,*.v64,*.sav,*.psarc,*.cpk,*.prx,*.sprx,*.self,param.sfo,prod.keys,title.keys,eboot.bin,UnityPlayer.dll,Assembly-CSharp.dll
+          if ($forbidden) {
+            throw "Forbidden copyrighted or dump files detected in release_stage: $($forbidden.FullName -join ', ')"
+          }
+          Write-Host "release_stage BYOG compliance audit passed."
+
+      - name: Setup Python for JSON Schema validation
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Validate recomplauncher.json against official JSON Schema
+        run: |
+          python -m pip install --quiet jsonschema
+          Invoke-WebRequest -Uri "https://recomplauncher.com/schema/recomplauncher.json" -OutFile "recomplauncher.schema.json"
+          python -c "import json, jsonschema; s=json.load(open('recomplauncher.schema.json', encoding='utf-8')); m=json.load(open('release_stage/recomplauncher.json', encoding='utf-8')); jsonschema.Draft7Validator(s).validate(m); print('Schema validation PASSED!')"
+
+      - name: Create Release Archive (flat root)
+        id: pack
+        run: |
+          New-Item -ItemType Directory -Force -Path artifacts | Out-Null
+          $refName = "${{ github.ref_name }}"
+          if ("${{ github.ref }}" -like "refs/tags/*") {
+            $zipName = "$($env:PROJECT_NAME)-$refName-Windows-x64.zip"
+          } else {
+            $zipName = "$($env:PROJECT_NAME)-Windows-x64.zip"
+          }
+          Compress-Archive -Path "release_stage/*" -DestinationPath "artifacts/$zipName" -CompressionLevel Optimal -Force
+          "zip_path=artifacts/$zipName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Upload CI Build Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.PROJECT_NAME }}-Windows-x64
+          path: ${{ steps.pack.outputs.zip_path }}
+          if-no-files-found: error
+
+      - name: Publish GitHub Release (on v* tags)
+        if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/V')
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            release-artifacts/SRWOGMDRecomp-*.zip
-            release-artifacts/recomplauncher.json
+            ${{ steps.pack.outputs.zip_path }}
+            release_stage/recomplauncher.json
+          generate_release_notes: true
