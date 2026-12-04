@@ -67,15 +67,26 @@ jobs:
 
       - name: Configure & Build
         run: |
+          $clangBin = ($env:PATH -split ';' | Where-Object { $_ -like '*\clang64\bin' } | Select-Object -First 1)
+          if (-not $clangBin) { throw "MSYS2 clang64\bin not found in PATH" }
+          $msysUsr = Join-Path (Split-Path -Parent (Split-Path -Parent $clangBin)) 'usr\bin'
+          $env:PATH = "$clangBin;$msysUsr;$env:PATH"
           cmake -S gpu -B out/gpu -G Ninja `
             -DCMAKE_BUILD_TYPE=Release `
             -DCMAKE_C_COMPILER=clang `
             -DCMAKE_CXX_COMPILER=clang++
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build out/gpu --target ps4rt srwogmd-launcher -j 4
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build and stage files into release_stage/
         run: |
-          .\scripts\package-windows.ps1 -BuildDir out/gpu -OutDir release_stage
+          $clangBin = ($env:PATH -split ';' | Where-Object { $_ -like '*\clang64\bin' } | Select-Object -First 1)
+          if (-not $clangBin) { throw "MSYS2 clang64\bin not found in PATH" }
+          $msysUsr = Join-Path (Split-Path -Parent (Split-Path -Parent $clangBin)) 'usr\bin'
+          $env:PATH = "$clangBin;$msysUsr;$env:PATH"
+          .\scripts\package-windows.ps1 -BuildDir out/gpu -ToolchainBin $clangBin -OutDir release_stage
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Stamp repository slug & verify BYOG compliance
         run: |
