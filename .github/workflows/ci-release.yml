@@ -67,7 +67,6 @@ jobs:
 
       - name: Configure & Build
         run: |
-          $env:PATH = "C:\msys64\clang64\bin;C:\msys64\usr\bin;$env:SystemRoot\System32;$env:SystemRoot"
           cmake -S gpu -B out/gpu -G Ninja `
             -DCMAKE_BUILD_TYPE=Release `
             -DCMAKE_C_COMPILER=clang `
@@ -76,8 +75,7 @@ jobs:
 
       - name: Build and stage files into release_stage/
         run: |
-          $env:PATH = "C:\msys64\clang64\bin;C:\msys64\usr\bin;$env:SystemRoot\System32;$env:SystemRoot"
-          .\scripts\package-windows.ps1 -BuildDir out/gpu -ToolchainBin C:\msys64\clang64\bin -OutDir release_stage
+          .\scripts\package-windows.ps1 -BuildDir out/gpu -OutDir release_stage
 
       - name: Stamp repository slug & verify BYOG compliance
         run: |
