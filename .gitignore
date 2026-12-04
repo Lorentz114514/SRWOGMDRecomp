@@ -1,0 +1,34 @@
+# Build & staging outputs
+/out/
+/build/
+/dist/
+/recompdata/
+*.o
+*.obj
+*.a
+*.lib
+*.pdb
+*.dmp
+*.log
+schema.json
+
+# Zero-Asset Copyright Gate: never commit game dumps, archives, binaries, or saves
+*.pkg
+*.psarc
+*.cpk
+*.prx
+*.sprx
+*.self
+*.sfo
+*.trp
+*.at9
+*.hca
+*.usm
+*.acb
+*.awb
+*.sav
+eboot.bin
+boot-linked.bin
+content.bin
+build-stamp.json
+source-inputs.json

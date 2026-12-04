@@ -1,0 +1,240 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "Super Robot Wars OG: The Moon Dwellers (Recomp)",
+  "repo": "Lorentz114514/SRWOGMDRecomp",
+  "inputs": [
+    {
+      "id": "game",
+      "role": "game",
+      "label": "Your legally dumped PS4 Super Robot Wars OG: The Moon Dwellers base game (.pkg) or decrypted folder (CUSA04712 / CUSA04590 / CUSA04713).",
+      "formats": [
+        { "type": "file", "extensions": ["pkg"] },
+        { "type": "folder" }
+      ],
+      "check": {
+        "file": "eboot.bin",
+        "ids": ["CUSA04712", "CUSA04590", "CUSA04713"]
+      },
+      "dumps": [
+        {
+          "name": "HK / Asia Traditional Chinese Base (CUSA04712 v1.00)",
+          "size": 6281691136,
+          "crc32": "1ad75aec"
+        }
+      ]
+    },
+    {
+      "id": "update",
+      "role": "update",
+      "optional": true,
+      "label": "Optional PS4 v1.01 Update patch (.pkg) or decrypted folder (recommended; required for CUSA04712 v1.01 built-in cheats).",
+      "formats": [
+        { "type": "file", "extensions": ["pkg"] },
+        { "type": "folder" }
+      ],
+      "check": {
+        "file": "eboot.bin",
+        "ids": ["CUSA04712", "CUSA04590", "CUSA04713"]
+      },
+      "dumps": [
+        {
+          "name": "HK / Asia Traditional Chinese Update v1.01 (CUSA04712)",
+          "size": 6668812288,
+          "crc32": "fc6c4500"
+        }
+      ]
+    }
+  ],
+  "prepare": {
+    "program": ["SRWOGMDRecomp.exe"],
+    "args": ["--prepare", "--game={input:game}", "--update={input:update}", "--data={data}"],
+    "label": "Extracting PS4 game archives and preparing native executable",
+    "done": ["{data}/build/build-stamp.json"],
+    "keeps_copy": true
+  },
+  "start": {
+    "program": ["SRWOGMDRecomp.exe"],
+    "args": ["--data={data}"]
+  },
+  "saves": [
+    "{data}/saves",
+    "{data}/settings.ini"
+  ],
+  "folders": {
+    "game": [{ "path": "{data}/build" }],
+    "saves": [{ "path": "{data}/saves" }],
+    "logs": [{ "path": "{data}/logs" }]
+  },
+  "system": {
+    "windows": {
+      "version": "10",
+      "graphics": {
+        "vulkan": "1.3"
+      }
+    }
+  },
+  "config": [
+    {
+      "id": "main",
+      "format": "ini",
+      "file": [
+        { "path": "{data}/settings.ini" }
+      ],
+      "new": {
+        "Display/Fullscreen": "false",
+        "Display/Resolution": "1920x1080",
+        "Display/TargetFPS": "60",
+        "Display/VSync": "true",
+        "System/Language": "auto",
+        "Input/Prompts": "auto",
+        "Input/ConfirmButton": "circle",
+        "Cheats/Enabled": "false",
+        "Key/Confirm": "Space|J|Mouse0",
+        "Key/Cancel": "Backspace|K|Mouse1",
+        "Key/Triangle": "U|R",
+        "Key/Square": "I|F",
+        "Key/L1": "Q",
+        "Key/R1": "E",
+        "Key/L2": "1",
+        "Key/R2": "3",
+        "Key/Options": "Escape|Enter",
+        "Key/TouchPad": "Tab"
+      }
+    }
+  ],
+  "settings": [
+    {
+      "id": "fullscreen",
+      "label": "Window Mode",
+      "group": "Display",
+      "choices": [
+        { "label": "Windowed", "set": { "Display/Fullscreen": "false" } },
+        { "label": "Borderless Fullscreen", "set": { "Display/Fullscreen": "true" } }
+      ],
+      "defaults": { "Display/Fullscreen": "false" }
+    },
+    {
+      "id": "resolution",
+      "label": "Output Resolution",
+      "group": "Display",
+      "choices": [
+        { "label": "1280 x 720", "set": { "Display/Resolution": "1280x720" } },
+        { "label": "1920 x 1080", "set": { "Display/Resolution": "1920x1080" } },
+        { "label": "2560 x 1440", "set": { "Display/Resolution": "2560x1440" } },
+        { "label": "3840 x 2160 (4K)", "set": { "Display/Resolution": "3840x2160" } }
+      ],
+      "defaults": { "Display/Resolution": "1920x1080" }
+    },
+    {
+      "id": "target_fps",
+      "label": "Frame Rate Limit",
+      "group": "Display",
+      "choices": [
+        { "label": "60 FPS (Default)", "set": { "Display/TargetFPS": "60" } },
+        { "label": "120 FPS", "set": { "Display/TargetFPS": "120" } },
+        { "label": "Unlimited", "set": { "Display/TargetFPS": "Unlimited" } }
+      ],
+      "defaults": { "Display/TargetFPS": "60" }
+    },
+    {
+      "id": "vsync",
+      "label": "Vertical Sync (VSync)",
+      "group": "Display",
+      "choices": [
+        { "label": "Enabled", "set": { "Display/VSync": "true" } },
+        { "label": "Disabled", "set": { "Display/VSync": "false" } }
+      ],
+      "defaults": { "Display/VSync": "true" }
+    },
+    {
+      "id": "language",
+      "label": "Interface & Game Language",
+      "group": "System",
+      "choices": [
+        { "label": "Auto (Match Dump Region)", "set": { "System/Language": "auto" } },
+        { "label": "繁體中文 (Traditional Chinese)", "set": { "System/Language": "zh-TW" } },
+        { "label": "简体中文 (Simplified Chinese)", "set": { "System/Language": "zh-CN" } },
+        { "label": "日本語 (Japanese)", "set": { "System/Language": "ja" } },
+        { "label": "한국어 (Korean)", "set": { "System/Language": "ko" } },
+        { "label": "English", "set": { "System/Language": "en" } }
+      ],
+      "defaults": { "System/Language": "auto" }
+    },
+    {
+      "id": "prompts",
+      "label": "Controller Prompt Glyphs",
+      "group": "Controls",
+      "choices": [
+        { "label": "Auto Detect", "set": { "Input/Prompts": "auto" } },
+        { "label": "PlayStation", "set": { "Input/Prompts": "playstation" } },
+        { "label": "Xbox", "set": { "Input/Prompts": "xbox" } },
+        { "label": "Nintendo Switch", "set": { "Input/Prompts": "switch" } }
+      ],
+      "defaults": { "Input/Prompts": "auto" }
+    },
+    {
+      "id": "confirm_button",
+      "label": "Gamepad Confirm Button",
+      "group": "Controls",
+      "choices": [
+        { "label": "Circle (Asia / JP Standard)", "set": { "Input/ConfirmButton": "circle" } },
+        { "label": "Cross (Western Standard)", "set": { "Input/ConfirmButton": "cross" } }
+      ],
+      "defaults": { "Input/ConfirmButton": "circle" }
+    },
+    {
+      "id": "keys",
+      "label": "Keyboard & Mouse",
+      "group": "Controls",
+      "bindings": {
+        "separator": "|",
+        "max": 3,
+        "actions": [
+          { "label": "Confirm (Circle / Cross)", "key": "Key/Confirm" },
+          { "label": "Cancel (Cross / Circle)", "key": "Key/Cancel" },
+          { "label": "Triangle (Sub-Menu / Details)", "key": "Key/Triangle" },
+          { "label": "Square (Range / Skip)", "key": "Key/Square" },
+          { "label": "L1 (Previous Unit / Tab)", "key": "Key/L1" },
+          { "label": "R1 (Next Unit / Tab)", "key": "Key/R1" },
+          { "label": "L2 (Zoom Out)", "key": "Key/L2" },
+          { "label": "R2 (Zoom In / Fast Advance)", "key": "Key/R2" },
+          { "label": "Options (System Menu)", "key": "Key/Options" },
+          { "label": "TouchPad (Search / Map Info)", "key": "Key/TouchPad" }
+        ]
+      },
+      "defaults": {
+        "Key/Confirm": "Space|J|Mouse0",
+        "Key/Cancel": "Backspace|K|Mouse1",
+        "Key/Triangle": "U|R",
+        "Key/Square": "I|F",
+        "Key/L1": "Q",
+        "Key/R1": "E",
+        "Key/L2": "1",
+        "Key/R2": "3",
+        "Key/Options": "Escape|Enter",
+        "Key/TouchPad": "Tab"
+      }
+    },
+    {
+      "id": "cheats_enabled",
+      "label": "Allow Built-in F1 Cheats (CUSA04712 v1.01)",
+      "group": "Cheats",
+      "choices": [
+        { "label": "Disabled (Pure Vanilla Experience)", "set": { "Cheats/Enabled": "false" } },
+        { "label": "Enabled (Press F1 in-game; all start OFF)", "set": { "Cheats/Enabled": "true" } }
+      ],
+      "defaults": { "Cheats/Enabled": "false" }
+    }
+  ],
+  "actions": [
+    { "id": "open_saves", "label": "Open Saves Folder", "open": "saves" },
+    { "id": "open_logs", "label": "Open Logs Folder", "open": "logs" }
+  ],
+  "exit_codes": {
+    "0": "ok",
+    "10": "Invalid or unsupported PS4 game dump selected (expected CUSA04712, CUSA04590, or CUSA04713).",
+    "11": "Game files not prepared yet. Run Set Up in RecompLauncher first.",
+    "12": "Required Vulkan 1.3 runtime or internal worker executable is missing."
+  }
+}
