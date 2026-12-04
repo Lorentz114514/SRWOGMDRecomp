@@ -39,6 +39,7 @@ jobs:
           Write-Host "Repository zero-asset audit passed."
 
       - name: Setup MSYS2 CLANG64 Toolchain
+        id: msys2
         uses: msys2/setup-msys2@v2
         with:
           msystem: CLANG64
@@ -66,24 +67,41 @@ jobs:
             mingw-w64-clang-x86_64-llvm
 
       - name: Configure & Build
+        env:
+          MSYS2_LOCATION: ${{ steps.msys2.outputs.msys2-location }}
         run: |
-          $clangBin = ($env:PATH -split ';' | Where-Object { $_ -like '*\clang64\bin' } | Select-Object -First 1)
-          if (-not $clangBin) { throw "MSYS2 clang64\bin not found in PATH" }
-          $msysUsr = Join-Path (Split-Path -Parent (Split-Path -Parent $clangBin)) 'usr\bin'
+          $clangPrefix = Join-Path $env:MSYS2_LOCATION 'clang64'
+          $clangBin = Join-Path $clangPrefix 'bin'
+          $msysUsr = Join-Path $env:MSYS2_LOCATION 'usr\bin'
+          if (-not (Test-Path (Join-Path $clangBin 'cmake.exe'))) {
+            throw "MSYS2 CLANG64 cmake.exe not found at $clangBin"
+          }
           $env:PATH = "$clangBin;$msysUsr;$env:PATH"
-          cmake -S gpu -B out/gpu -G Ninja `
+          $env:PKG_CONFIG_PATH = "$clangPrefix\lib\pkgconfig;$clangPrefix\share\pkgconfig"
+          $env:MSYSTEM = "CLANG64"
+          $env:MSYSTEM_PREFIX = "/clang64"
+          $clangBinFwd = $clangBin -replace '\\', '/'
+          $clangPrefixFwd = $clangPrefix -replace '\\', '/'
+          & "$clangBin\cmake.exe" -S gpu -B out/gpu -G Ninja `
             -DCMAKE_BUILD_TYPE=Release `
-            -DCMAKE_C_COMPILER=clang `
-            -DCMAKE_CXX_COMPILER=clang++
+            -DPS4RT_LTO=OFF `
+            -DCMAKE_PREFIX_PATH="$clangPrefixFwd" `
+            -DCMAKE_C_COMPILER="$clangBinFwd/clang.exe" `
+            -DCMAKE_CXX_COMPILER="$clangBinFwd/clang++.exe" `
+            -DCMAKE_RC_COMPILER="$clangBinFwd/windres.exe" `
+            -DPKG_CONFIG_EXECUTABLE="$clangBinFwd/pkg-config.exe" `
+            -DVulkan_INCLUDE_DIR="$clangPrefixFwd/include" `
+            -DVulkan_LIBRARY="$clangPrefixFwd/lib/libvulkan-1.dll.a"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cmake --build out/gpu --target ps4rt srwogmd-launcher -j 4
+          & "$clangBin\cmake.exe" --build out/gpu --target ps4rt srwogmd-launcher -j 4
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build and stage files into release_stage/
+        env:
+          MSYS2_LOCATION: ${{ steps.msys2.outputs.msys2-location }}
         run: |
-          $clangBin = ($env:PATH -split ';' | Where-Object { $_ -like '*\clang64\bin' } | Select-Object -First 1)
-          if (-not $clangBin) { throw "MSYS2 clang64\bin not found in PATH" }
-          $msysUsr = Join-Path (Split-Path -Parent (Split-Path -Parent $clangBin)) 'usr\bin'
+          $clangBin = Join-Path $env:MSYS2_LOCATION 'clang64\bin'
+          $msysUsr = Join-Path $env:MSYS2_LOCATION 'usr\bin'
           $env:PATH = "$clangBin;$msysUsr;$env:PATH"
           .\scripts\package-windows.ps1 -BuildDir out/gpu -ToolchainBin $clangBin -OutDir release_stage
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
