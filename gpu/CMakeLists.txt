@@ -250,7 +250,7 @@ if (WIN32)
     # Defining the Win32 platform only in vk_platform.cpp corrupts access to the
     # global dynamic dispatcher stored in vk_common.cpp.
     target_compile_definitions(ps4rtgpu PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN)
-    target_link_libraries(ps4rtgpu PUBLIC Vulkan::Vulkan onecore ws2_32 bcrypt ntdll synchronization winmm pdh shell32)
+    target_link_libraries(ps4rtgpu PUBLIC Vulkan::Vulkan onecore ws2_32 bcrypt ntdll synchronization winmm pdh shell32 gdi32)
 endif()
 
 # Native Windows targets for SRWOGMDRecomp (RecompLauncher Format 1 compliant).
@@ -283,11 +283,12 @@ if (WIN32)
     add_executable(srwogmd-launcher
         ../launcher/srwogmd_main.cpp
         ../launcher/native_preparer.cpp
+        ../launcher/zhcn_builder.cpp
         ../packaging/windows/srwogmd.rc)
     set_target_properties(srwogmd-launcher PROPERTIES OUTPUT_NAME "SRWOGMDRecomp")
     target_compile_definitions(srwogmd-launcher PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
     target_include_directories(srwogmd-launcher PRIVATE ../launcher "${CMAKE_CURRENT_BINARY_DIR}/include")
-    target_link_libraries(srwogmd-launcher PRIVATE hmv-pkg bcrypt)
+    target_link_libraries(srwogmd-launcher PRIVATE hmv-pkg bcrypt gdi32)
     target_link_options(srwogmd-launcher PRIVATE -municode -static)
 
     # Native PS4 x86-64 guest runtime worker (launched by SRWOGMDRecomp.exe under a Win32 Job Object)

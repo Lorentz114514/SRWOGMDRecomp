@@ -40,7 +40,15 @@ typedef struct {
 _Static_assert(sizeof(GuestStat)==120,"FreeBSD stat layout");
 
 typedef struct { char *names; size_t count, *offsets; unsigned char *types; } Listing;
-typedef struct { int used, host; Listing *dir; size_t position; char path[512]; } File;
+typedef struct {
+    int used, host;
+    Listing *dir;
+    size_t position;
+    char path[512];
+    int patch_toc_mask;
+    uint32_t mask_offsets[4];
+    int mask_count;
+} File;
 typedef struct { char guest[64]; char host[512]; } Mount;
 static File files[MAX_FILES];
 static Mount mounts[MAX_MOUNTS];
@@ -84,6 +92,82 @@ void runtime_file_configure(const char *app0,const char *user) {
         runtime_file_mount(guest,path);
     }
 }
+/* ---- Zero-copy Simplified Chinese (zh-CN) PSARC overlay ---- */
+static const char *zhcn_psarc_path(void) {
+    static int init = 0;
+    static const char *val = NULL;
+    if (!init) {
+        const char *e = getenv("SRWOGMD_ZHCN_PSARC");
+        val = (e && *e) ? e : NULL;
+        init = 1;
+    }
+    return val;
+}
+static int ascii_ieq(const char *a, const char *b) {
+    while (*a && *b) {
+        unsigned char ca = (unsigned char)*a++;
+        unsigned char cb = (unsigned char)*b++;
+        if (ca >= 'A' && ca <= 'Z') ca = (unsigned char)(ca + ('a' - 'A'));
+        if (cb >= 'A' && cb <= 'Z') cb = (unsigned char)(cb + ('a' - 'A'));
+        if (ca != cb) return 0;
+    }
+    return *a == *b;
+}
+static int is_app_subpath_ci(const char *guest_norm, const char *rel) {
+    if (!strncmp(guest_norm, "/app0/", 6)) return ascii_ieq(guest_norm + 6, rel);
+    if (!strncmp(guest_norm, "/hostapp/", 9)) return ascii_ieq(guest_norm + 9, rel);
+    return 0;
+}
+static void detect_patch_toc_masks(int host_fd_val, const char *guest_norm,
+                                   uint32_t out_offs[4], int *out_cnt) {
+    *out_cnt = 0;
+    if (host_fd_val < 0 || !zhcn_psarc_path() || !is_app_subpath_ci(guest_norm, "PATCH/patch0101.psarc")) return;
+
+    uint8_t hdr[32];
+    if (pread(host_fd_val, hdr, 32, 0) != 32 || memcmp(hdr, "PSAR", 4) != 0) return;
+    uint32_t toc_len = ((uint32_t)hdr[12] << 24) | ((uint32_t)hdr[13] << 16) |
+                       ((uint32_t)hdr[14] << 8) | (uint32_t)hdr[15];
+    uint32_t toc_esize = ((uint32_t)hdr[16] << 24) | ((uint32_t)hdr[17] << 16) |
+                         ((uint32_t)hdr[18] << 8) | (uint32_t)hdr[19];
+    uint32_t n_files = ((uint32_t)hdr[20] << 24) | ((uint32_t)hdr[21] << 16) |
+                       ((uint32_t)hdr[22] << 8) | (uint32_t)hdr[23];
+    if (toc_esize < 16 || toc_len < 32 || toc_len > 1048576u) return;
+
+    uint8_t *toc = malloc(toc_len);
+    if (!toc) return;
+    ssize_t got = pread(host_fd_val, toc, toc_len, 0);
+    static const uint8_t kMaskMd5[4][16] = {
+        {0xbb,0xf9,0x8a,0x64,0x06,0x86,0x05,0x64,0x6d,0xf7,0x4b,0x09,0xd3,0x8b,0xab,0x20},
+        {0xcb,0x3c,0xa2,0x4d,0x0b,0xa3,0xd2,0x62,0xdf,0xd9,0xd7,0x02,0x3c,0xfe,0x13,0xed},
+        {0xcf,0x67,0x67,0x76,0x84,0x8d,0x16,0xd8,0x16,0x1d,0xe0,0x2e,0x5d,0xd8,0xcb,0xcd},
+        {0x39,0xc1,0x4a,0xed,0x29,0x08,0xf8,0x84,0xf8,0x52,0x4d,0x54,0x0d,0x15,0x3b,0x86},
+    };
+    if (got >= (ssize_t)toc_len) {
+        size_t max_pos = 32u + (size_t)n_files * toc_esize;
+        if (max_pos > (size_t)got) max_pos = (size_t)got;
+        for (size_t pos = 32u; pos + 16u <= max_pos && *out_cnt < 4; pos += toc_esize) {
+            for (int k = 0; k < 4; ++k) {
+                if (!memcmp(toc + pos, kMaskMd5[k], 16)) {
+                    out_offs[(*out_cnt)++] = (uint32_t)(pos + 15u);
+                    break;
+                }
+            }
+        }
+    }
+    free(toc);
+}
+static void apply_patch_toc_mask(const File *f, void *buffer, int64_t read_start, ssize_t n) {
+    if (!f || !f->patch_toc_mask || !buffer || n <= 0 || read_start < 0) return;
+    int64_t read_end = read_start + (int64_t)n;
+    uint8_t *dst = (uint8_t *)buffer;
+    for (int i = 0; i < f->mask_count; ++i) {
+        int64_t off = (int64_t)f->mask_offsets[i];
+        if (off >= read_start && off < read_end) {
+            dst[off - read_start] ^= 0x01u;
+        }
+    }
+}
+
 /* Resolve a guest path to a host path; returns 0 or a host errno. */
 static int translate(const char *guest,char *out,size_t size) {
     if (!guest || !*guest) return ENOENT;
@@ -92,6 +176,10 @@ static int translate(const char *guest,char *out,size_t size) {
     else snprintf(buffer,sizeof(buffer),"%s",guest);
     for (const char *p=buffer;(p=strstr(p,".."));p+=2)
         if ((p==buffer || p[-1]=='/') && (p[2]==0 || p[2]=='/')) return EACCES;
+    if (zhcn_psarc_path() && is_app_subpath_ci(buffer, "archive/lang.psarc")) {
+        if ((size_t)snprintf(out, size, "%s", zhcn_psarc_path()) >= size) return ENAMETOOLONG;
+        return 0;
+    }
     pthread_mutex_lock(&lock);
     size_t best=0; const Mount *m=NULL;
     for (size_t i=0;i<mount_count;++i) {
@@ -198,11 +286,24 @@ static int64_t do_open(const char *guest,int flags,int mode) {
         }
         if (host_fstat(host,&s)) memset(&s,0,sizeof(s));
     }
+    uint32_t mask_offsets[4] = {0, 0, 0, 0};
+    int mask_count = 0;
+    if (host >= 0 && zhcn_psarc_path()) {
+        char norm[1024];
+        if (guest[0] != '/') snprintf(norm, sizeof(norm), "/app0/%s", guest);
+        else snprintf(norm, sizeof(norm), "%s", guest);
+        detect_patch_toc_masks(host, norm, mask_offsets, &mask_count);
+    }
     pthread_mutex_lock(&lock);
     int fd=-1;
     for (int i=3;i<MAX_FILES;++i) if (!files[i].used) { fd=i; break; }
     if (fd<0) { pthread_mutex_unlock(&lock); if (host>=0) close(host); free_listing(dir); return -EMFILE; }
     files[fd]=(File){.used=1,.host=host,.dir=dir};
+    if (mask_count > 0) {
+        files[fd].patch_toc_mask = 1;
+        files[fd].mask_count = mask_count;
+        memcpy(files[fd].mask_offsets, mask_offsets, sizeof(mask_offsets));
+    }
     snprintf(files[fd].path,sizeof(files[fd].path),"%s",guest);
     ++opens;
     pthread_mutex_unlock(&lock);
@@ -241,20 +342,25 @@ static void touch_for_write(void *buffer,uint64_t size) {
     }
 }
 static int64_t do_read(int fd,void *buffer,uint64_t size) {
-    int h=host_fd(fd);
+    File *f=get(fd);
+    int h=(fd>=0 && fd<3) ? fd : (f ? f->host : -1);
     if (h<0) return -EBADF;
+    int64_t pos=(f && f->patch_toc_mask) ? host_lseek(h,0,SEEK_CUR) : 0;
     touch_for_write(buffer,size);
     ssize_t n=host_read(h,buffer,size);
     if (n<0) {  return -errno; }
+    if (f && f->patch_toc_mask) apply_patch_toc_mask(f,buffer,pos,n);
     __atomic_add_fetch(&reads,1,__ATOMIC_RELAXED); __atomic_add_fetch(&bytes_read,(uint64_t)n,__ATOMIC_RELAXED);
     return n;
 }
 static int64_t do_pread(int fd,void *buffer,uint64_t size,int64_t offset) {
-    int h=host_fd(fd);
+    File *f=get(fd);
+    int h=(fd>=0 && fd<3) ? fd : (f ? f->host : -1);
     if (h<0) return -EBADF;
     touch_for_write(buffer,size);
     ssize_t n=pread(h,buffer,size,offset);
     if (n<0) {  return -errno; }
+    if (f && f->patch_toc_mask) apply_patch_toc_mask(f,buffer,offset,n);
     __atomic_add_fetch(&reads,1,__ATOMIC_RELAXED); __atomic_add_fetch(&bytes_read,(uint64_t)n,__ATOMIC_RELAXED);
     return n;
 }

@@ -15,6 +15,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include "runtime_trophy_file.h"
+#include "runtime_ngs2.h"
 
 #define USER_ID 1
 #define USER_NAME "Player"
@@ -808,64 +809,7 @@ static const RuntimeExport exports[]={
     {"sceDiscMapIsRequestOnHDD",discmap_on_hdd}, {"sceDiscMap_8A828CAEE7EDD5E9",discmap_8a82},
     {"sceVoiceInit",ok_void}, {"sceVoiceEnd",ok_void},
 };
-/* ---- Ngs2 & Audio3d HLE (Sony SCREAM sound-effect synthesizer output buffers & handles) ---- */
-typedef struct {
-    void *buffer;
-    uint64_t size;
-    uint32_t offset;
-    uint32_t id;
-} Ngs2RenderInfo;
-static float ngs2_silence[4096];
-
-static ABI int32_t ngs2_sys_create_alloc(const void *opt, const void *alloc, uint64_t *out_handle) {
-    (void)opt; (void)alloc;
-    if (out_handle) *out_handle = 0x4E470000ULL | (uint64_t)new_id();
-    return 0;
-}
-static ABI int32_t ngs2_rack_create_alloc(uint64_t sys, uint32_t rack_id, const void *opt,
-                                          const void *alloc, uint64_t *out_handle) {
-    (void)sys; (void)rack_id; (void)opt; (void)alloc;
-    if (out_handle) *out_handle = 0x4E520000ULL | (uint64_t)new_id();
-    return 0;
-}
-static ABI int32_t ngs2_rack_get_voice(uint64_t rack, uint32_t idx, uint64_t *out_handle) {
-    (void)rack; (void)idx;
-    if (out_handle) *out_handle = 0x4E560000ULL | (uint64_t)new_id();
-    return 0;
-}
-static ABI int32_t ngs2_voice_state_flags(uint64_t voice, uint32_t *out_flags) {
-    (void)voice;
-    if (out_flags) *out_flags = 0;
-    return 0;
-}
-static ABI int32_t ngs2_voice_get_state(uint64_t voice, void *state, uint64_t size) {
-    (void)voice;
-    if (state && size) memset(state, 0, size < 4096 ? (size_t)size : 4096);
-    return 0;
-}
-static ABI int32_t ngs2_sys_render(uint64_t sys, Ngs2RenderInfo *bufs, uint32_t count) {
-    (void)sys;
-    if (!bufs) return (int32_t)0x80900002;
-    uint32_t limit = count && count <= 14 ? count : 14;
-    for (uint32_t i = 0; i < limit; ++i) {
-        if (!bufs[i].buffer || !bufs[i].size) break;
-        memset(bufs[i].buffer, 0, bufs[i].size < 65536 ? (size_t)bufs[i].size : 65536);
-    }
-    if (!bufs[0].buffer) {
-        bufs[0].buffer = ngs2_silence;
-        bufs[0].size = sizeof(ngs2_silence);
-    }
-    return 0;
-}
-static ABI int32_t ngs2_calc_waveform_block(const uint32_t *desc, uint32_t *out_denom,
-                                            uint32_t *out_num, uint32_t flags,
-                                            uint32_t *out_block_bytes) {
-    (void)desc; (void)flags;
-    if (out_denom) *out_denom = 1; /* must be non-zero for SCREAM's divl */
-    if (out_num) *out_num = 1;
-    if (out_block_bytes) *out_block_bytes = 256;
-    return 0;
-}
+/* ---- Audio3d HLE stubs ---- */
 static ABI int32_t audio3d_object_reserve(int32_t port, int32_t *out_obj) {
     (void)port;
     if (out_obj) *out_obj = new_id();
@@ -880,13 +824,10 @@ static ABI int32_t audio3d_port_open(int32_t user, const void *param, int32_t *o
 uintptr_t runtime_services_resolve(const char *name) {
     uintptr_t fn=RUNTIME_LOOKUP(exports,name);
     if (fn) return fn;
-    if (!strcmp(name,"mPYgU4oYpuY#libSceNgs2")) return (uintptr_t)ngs2_sys_create_alloc;
-    if (!strcmp(name,"U546k6orxQo#libSceNgs2")) return (uintptr_t)ngs2_rack_create_alloc;
-    if (!strcmp(name,"MwmHz8pAdAo#libSceNgs2")) return (uintptr_t)ngs2_rack_get_voice;
-    if (!strcmp(name,"rEh728kXk3w#libSceNgs2")) return (uintptr_t)ngs2_voice_state_flags;
-    if (!strcmp(name,"-TOuuAQ-buE#libSceNgs2")) return (uintptr_t)ngs2_voice_get_state;
-    if (!strcmp(name,"i0VnXM-C9fc#libSceNgs2")) return (uintptr_t)ngs2_sys_render;
-    if (!strcmp(name,"ekGJmmoc8j4#libSceNgs2")) return (uintptr_t)ngs2_calc_waveform_block;
+    {
+        uintptr_t ng = runtime_ngs2_resolve(name);
+        if (ng) return ng;
+    }
     if (!strcmp(name,"jO2tec4dJ2M#libSceAudio3d")) return (uintptr_t)audio3d_object_reserve;
     if (!strcmp(name,"XeDDK0xJWQA#libSceAudio3d")) return (uintptr_t)audio3d_port_open;
     /* Absent optional PS4 peripherals (PSVR HMD, PS Camera, PS Move, Trackers, Audio3d, Ngs2). */

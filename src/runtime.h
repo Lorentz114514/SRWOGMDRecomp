@@ -98,6 +98,12 @@ uintptr_t runtime_audio_resolve(const char *name);
 void runtime_audio_report(void);
 uintptr_t runtime_pad_resolve(const char *name);
 void runtime_pad_report(void);
+/* Dynamic UI button prompt style tracked by runtime_pad.c */
+#define RUNTIME_PROMPT_PLAYSTATION    0
+#define RUNTIME_PROMPT_XBOX           1
+#define RUNTIME_PROMPT_SWITCH         2
+#define RUNTIME_PROMPT_KEYBOARD_MOUSE 3
+int runtime_pad_active_prompt_style(void);
 /* probe --gamepad: prints one "Gamepad:" line for the first pad found (returns 1) or none (0). */
 int runtime_pad_describe(void);
 uintptr_t runtime_rtc_resolve(const char *name);

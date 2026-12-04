@@ -167,6 +167,7 @@
       "group": "Controls",
       "choices": [
         { "label": "Auto Detect", "set": { "Input/Prompts": "auto" } },
+        { "label": "Keyboard & Mouse", "set": { "Input/Prompts": "keyboard" } },
         { "label": "PlayStation", "set": { "Input/Prompts": "playstation" } },
         { "label": "Xbox", "set": { "Input/Prompts": "xbox" } },
         { "label": "Nintendo Switch", "set": { "Input/Prompts": "switch" } }

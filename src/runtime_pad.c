@@ -69,8 +69,48 @@ static uint64_t next_gamepad_scan;
 static uint64_t next_gamepad_discovery;
 static _Atomic bool gamepad_topology_changed=true;
 static bool keyboard_only;
+static _Atomic int active_prompt_style=RUNTIME_PROMPT_KEYBOARD_MOUSE;
+static int forced_prompt_style=-1;
 void runtime_pad_devices_changed(void) {
     atomic_store_explicit(&gamepad_topology_changed,true,memory_order_relaxed);
+}
+int runtime_pad_active_prompt_style(void) {
+    return atomic_load_explicit(&active_prompt_style,memory_order_relaxed);
+}
+
+static int parse_prompt_style(const char *s) {
+    if (!s || !*s || !SDL_strcasecmp(s,"auto")) return -1;
+    if (!SDL_strcasecmp(s,"keyboard") || !SDL_strcasecmp(s,"kbm") || !SDL_strcasecmp(s,"pc"))
+        return RUNTIME_PROMPT_KEYBOARD_MOUSE;
+    if (!SDL_strcasecmp(s,"xbox")) return RUNTIME_PROMPT_XBOX;
+    if (!SDL_strcasecmp(s,"switch") || !SDL_strcasecmp(s,"nintendo")) return RUNTIME_PROMPT_SWITCH;
+    if (!SDL_strcasecmp(s,"playstation") || !SDL_strcasecmp(s,"ps") ||
+        !SDL_strcasecmp(s,"ps4") || !SDL_strcasecmp(s,"ps5") || !SDL_strcasecmp(s,"dual"))
+        return RUNTIME_PROMPT_PLAYSTATION;
+    char lower[128];
+    snprintf(lower,sizeof(lower),"%s",s);
+    for (char *p=lower;*p;++p) if (*p>='A' && *p<='Z') *p=(char)(*p+('a'-'A'));
+    if (strstr(lower,"xbox") || strstr(lower,"xinput")) return RUNTIME_PROMPT_XBOX;
+    if (strstr(lower,"switch") || strstr(lower,"nintendo") || strstr(lower,"joycon")) return RUNTIME_PROMPT_SWITCH;
+    if (strstr(lower,"playstation") || strstr(lower,"dualshock") || strstr(lower,"dualsense") ||
+        strstr(lower,"ps4") || strstr(lower,"ps5") || strstr(lower,"ps3"))
+        return RUNTIME_PROMPT_PLAYSTATION;
+    return -1;
+}
+
+static int prompt_style_for_gamepad(SDL_Gamepad *g) {
+    if (!g) return RUNTIME_PROMPT_KEYBOARD_MOUSE;
+    const SDL_GamepadType t=SDL_GetGamepadType(g);
+    if (t==SDL_GAMEPAD_TYPE_PS3 || t==SDL_GAMEPAD_TYPE_PS4 || t==SDL_GAMEPAD_TYPE_PS5)
+        return RUNTIME_PROMPT_PLAYSTATION;
+    if (t==SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO ||
+        t==SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT ||
+        t==SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT ||
+        t==SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR)
+        return RUNTIME_PROMPT_SWITCH;
+    if (SDL_GetGamepadButtonLabel(g,SDL_GAMEPAD_BUTTON_SOUTH)==SDL_GAMEPAD_BUTTON_LABEL_CROSS)
+        return RUNTIME_PROMPT_PLAYSTATION;
+    return RUNTIME_PROMPT_XBOX;
 }
 
 static uint64_t now_us(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC,&t); return (uint64_t)t.tv_sec*1000000u+(uint64_t)t.tv_nsec/1000u; }
@@ -408,6 +448,25 @@ static void load_button_maps(void) {
     printf("Runtime: input profile %s, %d gamepad buttons, %d keyboard buttons and %d keyboard axes remapped; stick dead zone 8%%\n",
            profile ? profile : "qwerty",pad,keys,axis_count);
     printf("Runtime: input mode %s\n",keyboard_only?"keyboard only":"automatic keyboard + gamepad, hot-plug enabled");
+
+    const char *prompt_env=getenv("SRWOGMD_PROMPTS");
+    const char *glyph_env=getenv("PS4RT_GLYPHS");
+    forced_prompt_style=parse_prompt_style(prompt_env);
+    if (forced_prompt_style<0 && (!prompt_env || !*prompt_env || !SDL_strcasecmp(prompt_env,"auto"))) {
+        if (!getenv("RECOMPLAUNCHER_PAD")) {
+            forced_prompt_style=parse_prompt_style(glyph_env);
+        }
+    }
+    if (forced_prompt_style>=0) {
+        atomic_store_explicit(&active_prompt_style,forced_prompt_style,memory_order_relaxed);
+    } else {
+        int init_style=parse_prompt_style(getenv("RECOMPLAUNCHER_PAD"));
+        if (init_style<0) {
+            SDL_Gamepad *cg=current_gamepad();
+            init_style=cg ? prompt_style_for_gamepad(cg) : RUNTIME_PROMPT_KEYBOARD_MOUSE;
+        }
+        atomic_store_explicit(&active_prompt_style,init_style,memory_order_relaxed);
+    }
 }
 
 /* SDL key-name/layout queries are not thread safe. Refresh on the window/event thread,
@@ -440,6 +499,28 @@ static void sample_keyboard(PadData *d, const bool *k) {
     key_axis(&d->right_x, key_axes[4]!=SDL_SCANCODE_UNKNOWN && k[key_axes[4]], key_axes[5]!=SDL_SCANCODE_UNKNOWN && k[key_axes[5]]);
     key_axis(&d->right_y, key_axes[6]!=SDL_SCANCODE_UNKNOWN && k[key_axes[6]], key_axes[7]!=SDL_SCANCODE_UNKNOWN && k[key_axes[7]]);
 }
+static bool sample_keyboard_activity(const bool *k) {
+    if (!k) return false;
+    const uint32_t mbuttons=(SDL_WasInit(SDL_INIT_VIDEO) && SDL_GetMouseFocus()) ? SDL_GetMouseState(NULL,NULL) : 0;
+    if (mbuttons & (SDL_BUTTON_LMASK|SDL_BUTTON_RMASK|SDL_BUTTON_MMASK)) return true;
+    for (size_t i=0;i<key_map.count;++i) {
+        const int src=key_map.entries[i].source;
+        if (src>=0 && k[src]) return true;
+    }
+    for (size_t i=0;i<8;++i) {
+        if (key_axes[i]!=SDL_SCANCODE_UNKNOWN && k[key_axes[i]]) return true;
+    }
+    static const SDL_Scancode common_keys[]={
+        SDL_SCANCODE_W, SDL_SCANCODE_A, SDL_SCANCODE_S, SDL_SCANCODE_D,
+        SDL_SCANCODE_UP, SDL_SCANCODE_DOWN, SDL_SCANCODE_LEFT, SDL_SCANCODE_RIGHT,
+        SDL_SCANCODE_SPACE, SDL_SCANCODE_RETURN, SDL_SCANCODE_ESCAPE, SDL_SCANCODE_TAB,
+        SDL_SCANCODE_BACKSPACE
+    };
+    for (size_t i=0;i<sizeof(common_keys)/sizeof(*common_keys);++i) {
+        if (k[common_keys[i]]) return true;
+    }
+    return false;
+}
 static void sample_host(PadData *d) {
     memset(d,0,sizeof(*d));
     d->left_x=d->left_y=d->right_x=d->right_y=128;
@@ -447,8 +528,17 @@ static void sample_host(PadData *d) {
     d->connected=1; d->connected_count=connected_count ? connected_count : 1;
     d->timestamp=now_us();
     SDL_Gamepad *g=current_gamepad();
-    if (ps4rtgpu_overlay_captures_input()) return; /* settings menu open: neutral input */
     const bool *k=SDL_WasInit(SDL_INIT_VIDEO) ? SDL_GetKeyboardState(NULL) : NULL;
+    if (ps4rtgpu_overlay_captures_input()) { /* settings menu open: still track prompt device, neutral input to game */
+        if (forced_prompt_style>=0) {
+            atomic_store_explicit(&active_prompt_style,forced_prompt_style,memory_order_relaxed);
+        } else if (sample_keyboard_activity(k)) {
+            atomic_store_explicit(&active_prompt_style,RUNTIME_PROMPT_KEYBOARD_MOUSE,memory_order_relaxed);
+        } else if (g && gamepad_active(g)) {
+            atomic_store_explicit(&active_prompt_style,prompt_style_for_gamepad(g),memory_order_relaxed);
+        }
+        return;
+    }
     if (g) {
         for (size_t i=0;i<pad_map.count;++i)
             if (SDL_GetGamepadButton(g,(SDL_GamepadButton)pad_map.entries[i].source)) d->buttons|=pad_map.entries[i].ps;
@@ -472,10 +562,22 @@ static void sample_host(PadData *d) {
             }
         }
     }
+    const bool pad_active = g && (
+        d->buttons!=0 || d->l2>40 || d->r2>40 || d->touch_count>0 ||
+        d->left_x<96 || d->left_x>160 || d->left_y<96 || d->left_y>160 ||
+        d->right_x<96 || d->right_x>160 || d->right_y<96 || d->right_y>160);
     /* The keyboard works with or without a gamepad: its buttons add to the pad's, and a stick
      * follows the keys only while one of them is held. */
     if(ps4rtgpu_fast_forward_combo()){d->l2=d->r2=0;d->buttons&=~(BTN_L2|BTN_R2);}
+    const bool kb_active=sample_keyboard_activity(k);
     sample_keyboard(d,k);
+    if (forced_prompt_style>=0) {
+        atomic_store_explicit(&active_prompt_style,forced_prompt_style,memory_order_relaxed);
+    } else if (kb_active) {
+        atomic_store_explicit(&active_prompt_style,RUNTIME_PROMPT_KEYBOARD_MOUSE,memory_order_relaxed);
+    } else if (pad_active) {
+        atomic_store_explicit(&active_prompt_style,prompt_style_for_gamepad(g),memory_order_relaxed);
+    }
 }
 
 /* PS4RT_PAD_FILE=<file>: scripted input for automated runs. The file holds whitespace-separated

@@ -37,6 +37,7 @@
 #include "ps4rt_technical_overlay.h"
 
 extern "C" void runtime_restart(void); // src/loader.c: restart the native runtime process
+extern "C" int runtime_pad_active_prompt_style(void); // src/runtime_pad.c: 0=ps,1=xbox,2=switch,3=kbm
 #include "common/elf_info.h"
 #include "imgui.h"
 #include "imgui_internal.h" // RegisterUserTexture (save pictures)
@@ -224,12 +225,16 @@ void Choice(const char* label, std::atomic<int>& target, const char* const* labe
     }
 }
 
-// Controller button names in the help text follow PS4RT_GLYPHS (the launch preparation path sets xbox or nintendo when
-// the glyph feature is on); unset is PlayStation. Read once: the environment is fixed for a run.
-static const char* PadText(const char* playstation, const char* xbox, const char* nintendo) {
-    static const char* style = std::getenv("PS4RT_GLYPHS");
-    if (!style) return playstation;
-    return !std::strcmp(style, "xbox") ? xbox : !std::strcmp(style, "nintendo") ? nintendo : playstation;
+// Controller/keyboard button names in overlay help text follow live active device tracking
+// (falling back to PS4RT_GLYPHS when explicitly overridden).
+static const char* PadText(const char* playstation, const char* xbox, const char* nintendo,
+                           const char* keyboard = nullptr) {
+    switch (runtime_pad_active_prompt_style()) {
+    case 1: return xbox;
+    case 2: return nintendo;
+    case 3: return keyboard ? keyboard : playstation;
+    default: return playstation;
+    }
 }
 
 // The note for the item under the mouse or the gamepad/keyboard focus, shown in the footer.
@@ -673,10 +678,10 @@ void Menu() {
                              ImGuiCond_Appearing);
     bool keep_open = true;
     // ps4rt: the game's own title (param.sfo), not a fixed one.
-    static const std::string heading = [] {
-        const std::string_view title = Common::ElfInfo::Instance().Title();
-        return std::string(title.empty() ? "PS4RT" : title) + PadText("  (Insert / R3+L2)", "  (Insert / RS+LT)", "  (Insert / RS+ZL)");
-    }();
+    const std::string_view title = Common::ElfInfo::Instance().Title();
+    const std::string heading = std::string(title.empty() ? "PS4RT" : title) +
+        PadText("  (Insert / R3+L2)", "  (Insert / RS+LT)", "  (Insert / RS+ZL)", "  (Insert)") +
+        "###PS4RT_SETTINGS";
     if (!ImGui::Begin(heading.c_str(), &keep_open, ImGuiWindowFlags_NoCollapse |
             (s.CompactGraphicsMenu() ? ImGuiWindowFlags_NoResize : 0))) {
         ImGui::End();
@@ -692,7 +697,8 @@ void Menu() {
         ImGui::TextDisabled("%s", footer_help ? footer_help :
             PadText("D-pad: navigate. Cross: select. Circle: back.",
                     "D-pad: navigate. A: select. B: back.",
-                    "D-pad: navigate. B: select. A: back."));
+                    "D-pad: navigate. B: select. A: back.",
+                    "WASD/Arrows: navigate. Enter/Space: select. Esc/Backspace: back."));
         ImGui::PopTextWrapPos();
         if (ImGui::Button("Close")) keep_open = false;
         ImGui::SameLine();
@@ -777,7 +783,7 @@ void Menu() {
 
     ImGui::Separator();
     ImGui::PushTextWrapPos(0.0f);
-    ImGui::TextDisabled("%s", footer_help ? footer_help : PadText("L1 / R1 or Q / E: switch tabs. Settings are saved in ps4rt.ini.", "LB / RB or Q / E: switch tabs. Settings are saved in ps4rt.ini.", "L / R or Q / E: switch tabs. Settings are saved in ps4rt.ini."));
+    ImGui::TextDisabled("%s", footer_help ? footer_help : PadText("L1 / R1 or Q / E: switch tabs. Settings are saved in ps4rt.ini.", "LB / RB or Q / E: switch tabs. Settings are saved in ps4rt.ini.", "L / R or Q / E: switch tabs. Settings are saved in ps4rt.ini.", "Q / E or Tab: switch tabs. Settings are saved in ps4rt.ini."));
     ImGui::PopTextWrapPos();
     if (const int changes = RestartChanges()) {
         ImGui::TextColored(ImVec4(0.85f, 0.72f, 0.45f, 1.0f), "%d change%s need%s a restart (unsaved progress is lost).",
@@ -826,7 +832,8 @@ void TextEntryBox() {
     ImGui::SetWindowFontScale(1.0f);
     ImGui::Separator();
     ImGui::TextDisabled("Keyboard: type, Backspace to erase, Enter = OK, Esc = cancel");
-    ImGui::TextDisabled("%s", PadText("Controller: Cross (A) = OK, Circle (B) = cancel", "Controller: A = OK, B = cancel", "Controller: B = OK, A = cancel"));
+    const char* pad_line = PadText("Controller: Cross (A) = OK, Circle (B) = cancel", "Controller: A = OK, B = cancel", "Controller: B = OK, A = cancel", "");
+    if (pad_line && *pad_line) ImGui::TextDisabled("%s", pad_line);
     ImGui::End();
 }
 
@@ -879,7 +886,7 @@ void ChoiceBox() {
         }
     }
     ImGui::Separator();
-    ImGui::TextDisabled("%s", PadText("Up/Down or D-pad: choose   Enter or Cross (A): OK   Esc or Circle (B): cancel", "Up/Down or D-pad: choose   Enter or A: OK   Esc or B: cancel", "Up/Down or D-pad: choose   Enter or B: OK   Esc or A: cancel"));
+    ImGui::TextDisabled("%s", PadText("Up/Down or D-pad: choose   Enter or Cross (A): OK   Esc or Circle (B): cancel", "Up/Down or D-pad: choose   Enter or A: OK   Esc or B: cancel", "Up/Down or D-pad: choose   Enter or B: OK   Esc or A: cancel", "Up/Down or W/S: choose   Enter/Space: OK   Esc/Backspace: cancel"));
     ImGui::End();
 }
 

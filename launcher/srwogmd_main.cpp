@@ -29,6 +29,7 @@
 #include "native_preparer.h"
 #include "pkg/archive.h"
 #include "ps4rt_version.h"
+#include "zhcn_builder.h"
 
 namespace fs = std::filesystem;
 
@@ -687,6 +688,19 @@ int run_game(const fs::path& data_dir, bool check_imports, bool cpu_only) {
     set_env_utf8(L"SRWOGMD_CONFIRM_BTN", confirm_btn);
     set_env_utf8(L"SRWOGMD_CHEATS_ENABLED", (cfg["Cheats/Enabled"] == "true" || cfg["Cheats/Enabled"] == "1") ? "1" : "0");
 
+    if (lang_cfg == "zh-CN") {
+        fs::path zhcn_psarc;
+        if (srwogmd::ensure_zhcn_psarc(fs::path(exe_dir), data_dir, build_dir, zhcn_psarc) &&
+            fs::exists(zhcn_psarc)) {
+            set_env_utf8(L"SRWOGMD_ZHCN_PSARC", wide_to_utf8(zhcn_psarc.wstring()));
+        } else {
+            std::fprintf(stderr, "WARNING: Failed to build Simplified Chinese cache; falling back to Traditional Chinese.\n");
+            SetEnvironmentVariableW(L"SRWOGMD_ZHCN_PSARC", nullptr);
+        }
+    } else {
+        SetEnvironmentVariableW(L"SRWOGMD_ZHCN_PSARC", nullptr);
+    }
+
     // Pass custom keyboard/mouse bindings from settings.ini to runtime_pad
     for (const auto& [k, envk] : std::vector<std::pair<std::string, const wchar_t*>>{
              {"Key/Confirm", L"SRWOGMD_KEY_CONFIRM"},
@@ -716,7 +730,7 @@ int run_game(const fs::path& data_dir, bool check_imports, bool cpu_only) {
         else if (rp.find("playstation") != std::string::npos || rp.find("ps") != std::string::npos || rp.find("dual") != std::string::npos) prompts = "playstation";
     }
     if (prompts == "switch") prompts = "nintendo";
-    if (prompts == "xbox" || prompts == "nintendo" || prompts == "playstation") {
+    if (prompts == "xbox" || prompts == "nintendo" || prompts == "playstation" || prompts == "keyboard") {
         set_env_utf8(L"PS4RT_GLYPHS", prompts);
     }
 
@@ -812,6 +826,7 @@ int wmain(int argc, wchar_t** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
 
     bool prepare_mode = false;
+    bool build_zhcn_mode = false;
     bool check_imports = false;
     bool cpu_only = false;
     PrepareArgs pargs;
@@ -834,6 +849,8 @@ int wmain(int argc, wchar_t** argv) {
             return EXIT_OK;
         } else if (a == L"--prepare") {
             prepare_mode = true;
+        } else if (a == L"--build-zhcn") {
+            build_zhcn_mode = true;
         } else if (a == L"--force") {
             pargs.force = true;
         } else if (a == L"--check-imports") {
@@ -867,6 +884,14 @@ int wmain(int argc, wchar_t** argv) {
     try {
         if (prepare_mode) {
             return run_prepare(pargs);
+        }
+        if (build_zhcn_mode) {
+            fs::path zhcn_psarc;
+            if (!srwogmd::ensure_zhcn_psarc(executable_dir(), pargs.data, pargs.data / L"build",
+                                            zhcn_psarc, pargs.force)) {
+                return 1;
+            }
+            return EXIT_OK;
         }
         return run_game(pargs.data, check_imports, cpu_only);
     } catch (const std::exception& e) {

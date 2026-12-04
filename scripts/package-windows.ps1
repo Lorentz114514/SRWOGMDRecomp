@@ -48,7 +48,7 @@ New-Item -ItemType Directory -Path $binDir -Force | Out-Null
 
 # Stage read-only {install} root
 Copy-Item -Path $launcherExe -Destination (Join-Path $OutDir "SRWOGMDRecomp.exe") -Force
-foreach ($doc in @("recomplauncher.json", "LICENSE", "README.md", "README.zh-CN.md", "CREDITS.md")) {
+foreach ($doc in @("recomplauncher.json", "zhcn_glossary.tsv", "LICENSE", "README.md", "README.zh-CN.md", "CREDITS.md")) {
     $src = Join-Path $RepoRoot $doc
     if (Test-Path $src) {
         Copy-Item -Path $src -Destination (Join-Path $OutDir $doc) -Force

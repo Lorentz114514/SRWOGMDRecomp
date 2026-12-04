@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <xxhash.h>
 #include "ps4rt_title_screen.h"
+#include "ps4rt_button_prompts.h"
 #include "video_core/amdgpu/liverpool.h"
 
 #include "ps4rt_toggles.h"
@@ -563,6 +564,7 @@ void TextureCache::NoteBackingWrite(VAddr address, u64 size) {
 }
 
 void TextureCache::ApplyBackingWrites() {
+    Ps4RtButtonPrompts::ApplyIfNeeded(*this);
     if (!has_backing_writes.load(std::memory_order_acquire)) {
         return;
     }
@@ -1328,6 +1330,11 @@ void TextureCache::RefreshImage(Image& image) {
     image.title_screen_atlas=False(image.flags & ImageFlagBits::GpuModified) &&
         Ps4RtTitle::Atlas(title_info.size.width,title_info.size.height,u32(title_info.pixel_format),
             u32(title_info.tile_mode),title_info.pitch,reinterpret_cast<const void*>(title_info.guest_address),title_info.guest_size);
+    if (False(image.flags & ImageFlagBits::GpuModified)) {
+        Ps4RtButtonPrompts::OnTextureRefresh(
+            title_info.size.width, title_info.size.height, u32(title_info.pixel_format),
+            title_info.guest_address, title_info.guest_size, *this);
+    }
 
     const u32 num_layers = image.info.resources.layers;
     const u32 num_mips = image.info.resources.levels;

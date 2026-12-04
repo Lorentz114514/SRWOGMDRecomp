@@ -121,7 +121,8 @@ jobs:
 
           foreach ($req in @(
             "release_stage/$($env:PROJECT_NAME).exe",
-            "release_stage/bin/srwogmd_runtime.exe"
+            "release_stage/bin/srwogmd_runtime.exe",
+            "release_stage/zhcn_glossary.tsv"
           )) {
             if (-not (Test-Path $req)) {
               throw "Required build artifact missing: $req"
