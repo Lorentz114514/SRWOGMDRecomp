@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 #include <pthread.h>
 #include <time.h>
 #include <SDL3/SDL.h>
@@ -85,12 +86,14 @@ static size_t downmix_stereo(unsigned char *buf, size_t frames, int is_float) {
     for (size_t f=0;f<frames;++f) {
         float s[8], lr[2];
         for (int c=0;c<8;++c) {
-            if (is_float) memcpy(&s[c],buf+(f*8+(size_t)c)*4,4);
-            else { int16_t v; memcpy(&v,buf+(f*8+(size_t)c)*2,2); s[c]=(float)v/32768.0f; }
+            if (is_float) {
+                memcpy(&s[c],buf+(f*8+(size_t)c)*4,4);
+                if (!isfinite(s[c])) s[c]=0.0f;
+            } else { int16_t v; memcpy(&v,buf+(f*8+(size_t)c)*2,2); s[c]=(float)v/32768.0f; }
         }
         lr[0]=s[0]+k*(s[2]+s[4]+s[6]); lr[1]=s[1]+k*(s[2]+s[5]+s[7]);
         for (int c=0;c<2;++c) {
-            float v=lr[c]<-1.0f ? -1.0f : lr[c]>1.0f ? 1.0f : lr[c];
+            float v=!isfinite(lr[c]) ? 0.0f : lr[c]<-1.0f ? -1.0f : lr[c]>1.0f ? 1.0f : lr[c];
             if (is_float) memcpy(buf+(f*2+(size_t)c)*4,&v,4);
             else { int16_t o=(int16_t)(v*32767.0f); memcpy(buf+(f*2+(size_t)c)*2,&o,2); }
         }
@@ -185,8 +188,23 @@ static int32_t output_port(int32_t handle, const void *data, int pace) {
             int target=p->channels==8 && !p->std_layout ? remap[c] : c;
             size_t from=f*(size_t)p->channels+(size_t)c, to=f*(size_t)p->channels+(size_t)target;
             float gain=(float)p->volume[c]/VOLUME_0DB;
-            if (p->is_float) { float v; memcpy(&v,(const char *)data+from*4,4); v*=gain; memcpy(converted+to*4,&v,4); }
-            else { int16_t v; memcpy(&v,(const char *)data+from*2,2); v=(int16_t)((float)v*gain); memcpy(converted+to*2,&v,2); }
+            if (p->is_float) {
+                float v; memcpy(&v,(const char *)data+from*4,4);
+                v=isfinite(v) ? v*gain : 0.0f;
+                if (!p->downmix) {
+                    if (!isfinite(v)) v=0.0f;
+                    else if (v>1.0f) v=1.0f;
+                    else if (v<-1.0f) v=-1.0f;
+                }
+                memcpy(converted+to*4,&v,4);
+            } else {
+                int16_t v; memcpy(&v,(const char *)data+from*2,2);
+                float scaled=(float)v*gain;
+                if (scaled>32767.0f) scaled=32767.0f;
+                else if (scaled<-32768.0f) scaled=-32768.0f;
+                v=(int16_t)scaled;
+                memcpy(converted+to*2,&v,2);
+            }
         }
         if (p->downmix) bytes=downmix_stereo(converted,(size_t)p->frames,p->is_float);
         

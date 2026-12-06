@@ -1123,25 +1123,32 @@ void ConfigureMenuAppearance() {
     font_config.FontDataOwnedByAtlas = false;
     io.Fonts->AddFontFromMemoryTTF(const_cast<unsigned char*>(ps4rt_font_ttf),
                                    int(ps4rt_font_ttf_end - ps4rt_font_ttf), 20.0f, &font_config);
-    // Use the player's Windows language fonts for CJK glyphs, without redistributing
-    // Microsoft fonts. ImGui's dynamic atlas loads only the glyphs actually displayed.
+    // Use the player's Windows language fonts for CJK/Hangul glyphs without redistributing
+    // Microsoft fonts. ImGui's dynamic atlas rasterizes only glyphs actually displayed.
     const auto& language=MenuLanguage();
-    const wchar_t* candidates[4]{};
-    if(language==L"简体中文") {candidates[0]=L"msyh.ttc";candidates[1]=L"simsun.ttc";}
-    else if(language==L"繁體中文") {candidates[0]=L"msjh.ttc";candidates[1]=L"mingliu.ttc";}
-    else if(language==L"한국어") {candidates[0]=L"malgun.ttf";candidates[1]=L"gulim.ttc";}
-    else if(language==L"日本語") {candidates[0]=L"YuGothR.ttc";candidates[1]=L"meiryo.ttc";candidates[2]=L"msgothic.ttc";}
-    if(candidates[0]) {
-        wchar_t windows[MAX_PATH]{};GetWindowsDirectoryW(windows,MAX_PATH);
-        bool merged=false;
-        for(const auto* name:candidates) {
-            if(!name) continue;
+    wchar_t windows[MAX_PATH]{};GetWindowsDirectoryW(windows,MAX_PATH);
+    std::vector<std::wstring> font_files;
+    auto push_first_existing=[&](std::initializer_list<const wchar_t*> names) {
+        for(const auto* name:names) {
             const auto path=std::filesystem::path(windows)/L"Fonts"/name;
             if(!std::filesystem::is_regular_file(path)) continue;
-            ImFontConfig fallback;fallback.MergeMode=true;
-            if(io.Fonts->AddFontFromFileTTF(path.string().c_str(),20.0f,&fallback)) {merged=true;break;}
+            const std::wstring w=path.wstring();
+            if(std::find(font_files.begin(),font_files.end(),w)==font_files.end()) font_files.push_back(w);
+            return true;
         }
-        if(!merged) std::fprintf(stderr,"Overlay: Windows CJK font unavailable; install the selected Windows language's supplemental fonts.\n");
+        return false;
+    };
+    if(language==L"简体中文") push_first_existing({L"msyh.ttc",L"simsun.ttc"});
+    else if(language==L"繁體中文") push_first_existing({L"msjh.ttc",L"mingliu.ttc"});
+    else if(language==L"한국어") push_first_existing({L"malgun.ttf",L"gulim.ttc"});
+    else if(language==L"日本語") push_first_existing({L"YuGothR.ttc",L"meiryo.ttc",L"msgothic.ttc"});
+    // Ensure ZH + KO guide languages render cleanly regardless of active game language
+    push_first_existing({L"msyh.ttc",L"msjh.ttc",L"simsun.ttc"});
+    push_first_existing({L"malgun.ttf",L"gulim.ttc"});
+    for(const auto& wpath:font_files) {
+        ImFontConfig fallback;fallback.MergeMode=true;
+        const std::filesystem::path p(wpath);
+        io.Fonts->AddFontFromFileTTF(p.string().c_str(),20.0f,&fallback);
     }
     ImFontConfig monitoring;
     monitoring.FontDataOwnedByAtlas=false;
@@ -1262,6 +1269,13 @@ void PollAutomationCommand() {
             Ps4RtSettings::Get().menu_tab = 2;
             SetOpen(true);
             requested_tab = 2;
+        }
+    } else if (cmd == "f2") {
+        std::scoped_lock lock{imgui_mutex};
+        if (initialized) {
+            Ps4RtSettings::Get().menu_tab = 7;
+            SetOpen(true);
+            requested_tab = 7;
         }
     } else if (cmd == "close") {
         std::scoped_lock lock{imgui_mutex};
@@ -1411,6 +1425,17 @@ bool HandleEvent(const SDL_Event& event) {
                 Ps4RtSettings::Get().menu_tab = 2;
                 SetOpen(true);
                 requested_tab = 2;
+            }
+            return true;
+        }
+        if (down && !event.key.repeat && event.key.key == SDLK_F2) {
+            if (is_open && Ps4RtSettings::Get().menu_tab == 7) {
+                menu_sounds.Play(Ps4RtMenuSounds::Cue::Cancel);
+                SetOpen(false);
+            } else {
+                Ps4RtSettings::Get().menu_tab = 7;
+                SetOpen(true);
+                requested_tab = 7;
             }
             return true;
         }

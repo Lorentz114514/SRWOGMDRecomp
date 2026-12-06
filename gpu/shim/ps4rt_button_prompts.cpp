@@ -123,10 +123,16 @@ std::string clean_key_token(const char* env_name, const char* fallback) {
     if (lower == "mouse0" || lower == "mouseleft") return "LMB";
     if (lower == "mouse1" || lower == "mouseright") return "RMB";
     if (lower == "mouse2" || lower == "mousemiddle") return "MMB";
-    if (lower == "lshift" || lower == "shift" || lower == "left shift") return "SHF";
-    if (lower == "rshift" || lower == "right shift") return "RSH";
-    if (lower == "lctrl" || lower == "ctrl" || lower == "left ctrl") return "CTL";
-    if (lower == "lalt" || lower == "alt" || lower == "left alt") return "ALT";
+    if (lower == "mouse3" || lower == "mousex1" || lower == "mouseback") return "MB4";
+    if (lower == "mouse4" || lower == "mousex2" || lower == "mouseforward") return "MB5";
+    if (lower == "wheelup" || lower == "mousewheelup") return "MW+";
+    if (lower == "wheeldown" || lower == "mousewheeldown") return "MW-";
+    if (lower == "lshift" || lower == "shift" || lower == "left shift" || lower == "leftshift") return "SHF";
+    if (lower == "rshift" || lower == "right shift" || lower == "rightshift") return "RSH";
+    if (lower == "lctrl" || lower == "ctrl" || lower == "left ctrl" || lower == "leftctrl") return "CTL";
+    if (lower == "rctrl" || lower == "right ctrl" || lower == "rightctrl") return "RCT";
+    if (lower == "lalt" || lower == "alt" || lower == "left alt" || lower == "leftalt") return "ALT";
+    if (lower == "ralt" || lower == "right alt" || lower == "rightalt") return "RAL";
     if (lower == "up") return "UP";
     if (lower == "down") return "DN";
     if (lower == "left") return "LT";
@@ -361,6 +367,8 @@ enum DpadHighlight : uint8_t {
 };
 
 void draw_wasd_cluster_48(BadgePainter& painter, uint8_t* atlas, uint32_t rx, uint32_t ry,
+                          const std::string& lu, const std::string& ld,
+                          const std::string& ll, const std::string& lr,
                           DpadHighlight u, DpadHighlight d, DpadHighlight l, DpadHighlight r) {
     // Clear 48x48 tile first
     for (uint32_t y = 0; y < 48; ++y) {
@@ -370,10 +378,10 @@ void draw_wasd_cluster_48(BadgePainter& painter, uint8_t* atlas, uint32_t rx, ui
     }
     struct KeySpec { const char* lbl; uint32_t kx, ky; DpadHighlight hl; };
     const KeySpec keys[4] = {
-        {"W", 16,  6, u},
-        {"A",  1, 24, l},
-        {"S", 16, 24, d},
-        {"D", 31, 24, r},
+        {lu.c_str(), 16,  6, u},
+        {ll.c_str(),  1, 24, l},
+        {ld.c_str(), 16, 24, d},
+        {lr.c_str(), 31, 24, r},
     };
     for (const auto& k : keys) {
         uint8_t br = 90, bg = 98, bb = 112;
@@ -400,16 +408,22 @@ std::vector<uint8_t> build_styled_atlas(const std::vector<uint8_t>& orig_atlas, 
     }
 
     BadgePainter painter;
-    const std::string k_confirm = clean_key_token("SRWOGMD_KEY_CONFIRM", "Space");
-    const std::string k_cancel  = clean_key_token("SRWOGMD_KEY_CANCEL", "Backspace");
-    const std::string k_tri     = clean_key_token("SRWOGMD_KEY_TRIANGLE", "U");
-    const std::string k_sq      = clean_key_token("SRWOGMD_KEY_SQUARE", "I");
+    const std::string k_confirm = clean_key_token("SRWOGMD_KEY_CONFIRM", "Mouse0");
+    const std::string k_cancel  = clean_key_token("SRWOGMD_KEY_CANCEL", "Mouse1");
+    const std::string k_tri     = clean_key_token("SRWOGMD_KEY_TRIANGLE", "Mouse2");
+    const std::string k_sq      = clean_key_token("SRWOGMD_KEY_SQUARE", "LeftShift");
     const std::string k_l1      = clean_key_token("SRWOGMD_KEY_L1", "Q");
     const std::string k_r1      = clean_key_token("SRWOGMD_KEY_R1", "E");
     const std::string k_l2      = clean_key_token("SRWOGMD_KEY_L2", "1");
     const std::string k_r2      = clean_key_token("SRWOGMD_KEY_R2", "3");
-    const std::string k_opt     = clean_key_token("SRWOGMD_KEY_OPTIONS", "Escape");
-    const std::string k_tp      = clean_key_token("SRWOGMD_KEY_TOUCHPAD", "Tab");
+    const std::string k_l3      = clean_key_token("SRWOGMD_KEY_L3", "V");
+    const std::string k_r3      = clean_key_token("SRWOGMD_KEY_R3", "B");
+    const std::string k_opt     = clean_key_token("SRWOGMD_KEY_OPTIONS", "Tab");
+    const std::string k_tp      = clean_key_token("SRWOGMD_KEY_TOUCHPAD", "C");
+    const std::string k_up      = clean_key_token("SRWOGMD_KEY_UP", "W");
+    const std::string k_down    = clean_key_token("SRWOGMD_KEY_DOWN", "S");
+    const std::string k_left    = clean_key_token("SRWOGMD_KEY_LEFT", "A");
+    const std::string k_right   = clean_key_token("SRWOGMD_KEY_RIGHT", "D");
     const char* enter_env = std::getenv("SRWOGMD_ENTER_BUTTON");
     const bool west_cross_confirm = (enter_env && std::strcmp(enter_env, "1") == 0);
 
@@ -448,8 +462,8 @@ std::vector<uint8_t> build_styled_atlas(const std::vector<uint8_t>& orig_atlas, 
         paint_group(cross_slots,  3, k_cross_lbl,  false, 225, 115, 115, 48, 24, 28, 250, 245, 245);
         paint_group(tri_slots,    3, k_tri,        false, 110, 220, 145, 24, 48, 34, 245, 255, 248);
         paint_group(sq_slots,     3, k_sq,         false, 225, 155, 235, 46, 28, 52, 255, 248, 255);
-        paint_group(l3_slots,     3, "Z",          false, 160, 175, 195, 32, 36, 44, 245, 248, 255);
-        paint_group(r3_slots,     3, "C",          false, 160, 175, 195, 32, 36, 44, 245, 248, 255);
+        paint_group(l3_slots,     3, k_l3,         false, 160, 175, 195, 32, 36, 44, 245, 248, 255);
+        paint_group(r3_slots,     3, k_r3,         false, 160, 175, 195, 32, 36, 44, 245, 248, 255);
         paint_group(l1_slots,     3, k_l1,         false, 175, 190, 210, 34, 38, 48, 250, 252, 255);
         paint_group(r1_slots,     3, k_r1,         false, 175, 190, 210, 34, 38, 48, 250, 252, 255);
         paint_group(l2_slots,     3, k_l2,         false, 175, 190, 210, 34, 38, 48, 250, 252, 255);
@@ -459,27 +473,30 @@ std::vector<uint8_t> build_styled_atlas(const std::vector<uint8_t>& orig_atlas, 
         draw_help_touchpad_badge(painter, out.data(), 410, 456, k_tp, 120, 210, 235, false);
         draw_help_touchpad_badge(painter, out.data(), 410, 489, k_tp, 120, 210, 235, true);
 
-        // Replace 48x48 PS4 D-Pad prompt boxes with highlighted W/A/S/D keycaps
-        draw_wasd_cluster_48(painter, out.data(),   0, 535, DP_GRAY, DP_GRAY, DP_DARK, DP_DARK);
-        draw_wasd_cluster_48(painter, out.data(),  49, 535, DP_CYAN, DP_GRAY, DP_DARK, DP_DARK);
-        draw_wasd_cluster_48(painter, out.data(),  98, 535, DP_GRAY, DP_CYAN, DP_DARK, DP_DARK);
-        draw_wasd_cluster_48(painter, out.data(), 147, 535, DP_DARK, DP_DARK, DP_GRAY, DP_GRAY);
-        draw_wasd_cluster_48(painter, out.data(), 196, 535, DP_DARK, DP_DARK, DP_CYAN, DP_GRAY);
-        draw_wasd_cluster_48(painter, out.data(), 245, 535, DP_DARK, DP_DARK, DP_GRAY, DP_CYAN);
-        draw_wasd_cluster_48(painter, out.data(), 294, 535, DP_DARK, DP_DARK, DP_DARK, DP_DARK);
-        draw_wasd_cluster_48(painter, out.data(), 343, 535, DP_DARK, DP_DARK, DP_DARK, DP_DARK);
-        draw_wasd_cluster_48(painter, out.data(), 392, 535, DP_CYAN, DP_DARK, DP_DARK, DP_DARK);
-        draw_wasd_cluster_48(painter, out.data(), 441, 535, DP_DARK, DP_CYAN, DP_DARK, DP_DARK);
-        draw_wasd_cluster_48(painter, out.data(),   0, 584, DP_GRAY, DP_GRAY, DP_DARK, DP_DARK);
-        draw_wasd_cluster_48(painter, out.data(),  49, 584, DP_DARK, DP_DARK, DP_GRAY, DP_GRAY);
-        draw_wasd_cluster_48(painter, out.data(),  98, 584, DP_GRAY, DP_DARK, DP_DARK, DP_DARK);
-        draw_wasd_cluster_48(painter, out.data(), 147, 584, DP_DARK, DP_DARK, DP_DARK, DP_DARK);
-        draw_wasd_cluster_48(painter, out.data(), 196, 584, DP_DARK, DP_GRAY, DP_DARK, DP_DARK);
-        draw_wasd_cluster_48(painter, out.data(), 245, 584, DP_DARK, DP_DARK, DP_DARK, DP_DARK);
-        draw_wasd_cluster_48(painter, out.data(), 294, 584, DP_DARK, DP_DARK, DP_CYAN, DP_CYAN);
-        draw_wasd_cluster_48(painter, out.data(), 343, 584, DP_CYAN, DP_CYAN, DP_DARK, DP_DARK);
-        draw_wasd_cluster_48(painter, out.data(), 392, 584, DP_GRAY, DP_GRAY, DP_GRAY, DP_GRAY);
-        draw_wasd_cluster_48(painter, out.data(), 441, 584, DP_DARK, DP_DARK, DP_DARK, DP_DARK);
+        // Replace 48x48 PS4 D-Pad prompt boxes with highlighted directional keycaps
+        auto dp = [&](uint32_t x, uint32_t y, DpadHighlight u, DpadHighlight d, DpadHighlight l, DpadHighlight r) {
+            draw_wasd_cluster_48(painter, out.data(), x, y, k_up, k_down, k_left, k_right, u, d, l, r);
+        };
+        dp(  0, 535, DP_GRAY, DP_GRAY, DP_DARK, DP_DARK);
+        dp( 49, 535, DP_CYAN, DP_GRAY, DP_DARK, DP_DARK);
+        dp( 98, 535, DP_GRAY, DP_CYAN, DP_DARK, DP_DARK);
+        dp(147, 535, DP_DARK, DP_DARK, DP_GRAY, DP_GRAY);
+        dp(196, 535, DP_DARK, DP_DARK, DP_CYAN, DP_GRAY);
+        dp(245, 535, DP_DARK, DP_DARK, DP_GRAY, DP_CYAN);
+        dp(294, 535, DP_DARK, DP_DARK, DP_DARK, DP_DARK);
+        dp(343, 535, DP_DARK, DP_DARK, DP_DARK, DP_DARK);
+        dp(392, 535, DP_CYAN, DP_DARK, DP_DARK, DP_DARK);
+        dp(441, 535, DP_DARK, DP_CYAN, DP_DARK, DP_DARK);
+        dp(  0, 584, DP_GRAY, DP_GRAY, DP_DARK, DP_DARK);
+        dp( 49, 584, DP_DARK, DP_DARK, DP_GRAY, DP_GRAY);
+        dp( 98, 584, DP_GRAY, DP_DARK, DP_DARK, DP_DARK);
+        dp(147, 584, DP_DARK, DP_DARK, DP_DARK, DP_DARK);
+        dp(196, 584, DP_DARK, DP_GRAY, DP_DARK, DP_DARK);
+        dp(245, 584, DP_DARK, DP_DARK, DP_DARK, DP_DARK);
+        dp(294, 584, DP_DARK, DP_DARK, DP_CYAN, DP_CYAN);
+        dp(343, 584, DP_CYAN, DP_CYAN, DP_DARK, DP_DARK);
+        dp(392, 584, DP_GRAY, DP_GRAY, DP_GRAY, DP_GRAY);
+        dp(441, 584, DP_DARK, DP_DARK, DP_DARK, DP_DARK);
     } else if (style == STYLE_XBOX) {
         paint_group(circle_slots, 3, "B",    true,  235,  65,  65, 42, 18, 18, 255, 110, 110);
         paint_group(cross_slots,  3, "A",    true,   75, 215,  90, 18, 42, 22, 115, 245, 125);

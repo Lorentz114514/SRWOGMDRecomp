@@ -16,6 +16,7 @@
 
 extern "C" void runtime_pad_refresh_keyboard(void);
 extern "C" void runtime_pad_devices_changed(void);
+extern "C" void runtime_pad_mouse_wheel(float y);
 
 namespace Frontend {
 
@@ -264,6 +265,9 @@ bool WindowSDL::PollEvents() {
             break;
         case SDL_EVENT_KEYMAP_CHANGED:
             runtime_pad_refresh_keyboard();
+            break;
+        case SDL_EVENT_MOUSE_WHEEL:
+            runtime_pad_mouse_wheel(event.wheel.y);
             break;
         case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
         case SDL_EVENT_WINDOW_RESIZED: {

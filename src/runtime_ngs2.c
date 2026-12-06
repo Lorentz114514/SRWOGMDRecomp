@@ -94,6 +94,10 @@ struct Ngs2Voice {
 
     uint64_t           num_decoded_samples;
     const void        *cur_addr;
+
+    /* Micro fade-out tail (128 samples / ~2.7ms) to prevent clicks on abrupt STOP/KILL */
+    float              last_out8[NGS2_MAX_CHANNELS];
+    uint32_t           declick_rem;
 };
 
 struct Ngs2Rack {
@@ -624,22 +628,29 @@ static void sampler_map_to_8ch(const Ngs2Voice *v, const float *in_buf, uint32_t
     if (sc > NGS2_MAX_CHANNELS) sc = NGS2_MAX_CHANNELS;
     memset(out8, 0, (size_t)N * NGS2_MAX_CHANNELS * sizeof(float));
 
-    if (v->have_matrix && v->matrix_nonzero && v->matrix_len > 0 && (v->matrix_len % sc) == 0) {
-        uint32_t dst_ch = v->matrix_len / sc;
-        if (dst_ch >= 1u && dst_ch <= NGS2_MAX_CHANNELS) {
-            for (uint32_t f = 0; f < N; ++f) {
-                const float *in_f = in_buf + (size_t)f * sc;
-                float *out_f = out8 + (size_t)f * NGS2_MAX_CHANNELS;
-                for (uint32_t d = 0; d < dst_ch; ++d) {
-                    float sum = 0.0f;
-                    const float *row = v->matrix + (size_t)d * sc;
-                    for (uint32_t s = 0; s < sc; ++s) {
-                        sum += in_f[s] * row[s];
-                    }
-                    out_f[d] = sum;
-                }
-            }
+    if (v->have_matrix) {
+        /* Explicit all-zero matrix = intentional silence/fade-out (e.g. Start+R1 skip).
+         * Never fall through to default 100% panning when a matrix was explicitly set. */
+        if (!v->matrix_nonzero) {
             return;
+        }
+        if (v->matrix_len > 0 && (v->matrix_len % sc) == 0) {
+            uint32_t dst_ch = v->matrix_len / sc;
+            if (dst_ch >= 1u && dst_ch <= NGS2_MAX_CHANNELS) {
+                for (uint32_t f = 0; f < N; ++f) {
+                    const float *in_f = in_buf + (size_t)f * sc;
+                    float *out_f = out8 + (size_t)f * NGS2_MAX_CHANNELS;
+                    for (uint32_t d = 0; d < dst_ch; ++d) {
+                        float sum = 0.0f;
+                        const float *row = v->matrix + (size_t)d * sc;
+                        for (uint32_t s = 0; s < sc; ++s) {
+                            sum += in_f[s] * row[s];
+                        }
+                        out_f[d] = sum;
+                    }
+                }
+                return;
+            }
         }
     }
 
@@ -986,13 +997,17 @@ static ABI int32_t ngs2_voice_control(uint64_t voice_handle, const Ngs2VoicePara
                 const Ngs2VoiceMatrixLevelsParam *mp = (const Ngs2VoiceMatrixLevelsParam *)ptr;
                 if (mp->numLevels > 0 && mp->levels) {
                     uint32_t n = mp->numLevels < 64u ? mp->numLevels : 64u;
-                    memcpy(v->matrix, mp->levels, (size_t)n * sizeof(float));
-                    v->matrix_len = n;
-                    v->have_matrix = 1;
                     int nz = 0;
                     for (uint32_t i = 0; i < n; ++i) {
-                        if (v->matrix[i] != 0.0f) { nz = 1; break; }
+                        float val = mp->levels[i];
+                        if (!isfinite(val)) val = 0.0f;
+                        else if (val > 8.0f) val = 8.0f;
+                        else if (val < -8.0f) val = -8.0f;
+                        v->matrix[i] = val;
+                        if (val != 0.0f) nz = 1;
                     }
+                    v->matrix_len = n;
+                    v->have_matrix = 1;
                     v->matrix_nonzero = nz;
                     if (ngs2_trace_on() && g_trace_matrix_count < 8u) {
                         ++g_trace_matrix_count;
@@ -1013,7 +1028,10 @@ static ABI int32_t ngs2_voice_control(uint64_t voice_handle, const Ngs2VoicePara
             if (hdr->size >= sizeof(Ngs2VoicePortVolumeParam)) {
                 const Ngs2VoicePortVolumeParam *vp = (const Ngs2VoicePortVolumeParam *)ptr;
                 if (vp->port < NGS2_MAX_PORTS) {
-                    v->port_vol[vp->port] = isfinite(vp->volume) ? vp->volume : 0.0f;
+                    float vol = isfinite(vp->volume) ? vp->volume : 0.0f;
+                    if (vol > 8.0f) vol = 8.0f;
+                    else if (vol < -8.0f) vol = -8.0f;
+                    v->port_vol[vp->port] = vol;
                 }
             }
             break;
@@ -1033,6 +1051,8 @@ static ABI int32_t ngs2_voice_control(uint64_t voice_handle, const Ngs2VoicePara
                 const Ngs2VoiceEventParam *ep = (const Ngs2VoiceEventParam *)ptr;
                 switch (ep->event) {
                 case NGS2_VOICE_EVENT_PLAY:
+                    v->declick_rem = 0;
+                    memset(v->last_out8, 0, sizeof(v->last_out8));
                     if (v->kind == VOICE_KIND_SAMPLER) {
                         if (v->has_format) {
                             v->flags = NGS2_VOICE_STATE_INUSE | NGS2_VOICE_STATE_PLAYING;
@@ -1044,6 +1064,11 @@ static ABI int32_t ngs2_voice_control(uint64_t voice_handle, const Ngs2VoicePara
                 case NGS2_VOICE_EVENT_STOP:
                 case NGS2_VOICE_EVENT_STOP_IMM:
                     if (v->kind == VOICE_KIND_SAMPLER) {
+                        if (v->flags & NGS2_VOICE_STATE_PLAYING) {
+                            for (uint32_t c = 0; c < NGS2_MAX_CHANNELS; ++c) {
+                                if (fabsf(v->last_out8[c]) > 1e-4f) { v->declick_rem = 128u; break; }
+                            }
+                        }
                         sampler_clear_queue(v);
                         sampler_reset_decoder(v);
                         v->flags = NGS2_VOICE_STATE_INUSE | NGS2_VOICE_STATE_EMPTY;
@@ -1051,6 +1076,11 @@ static ABI int32_t ngs2_voice_control(uint64_t voice_handle, const Ngs2VoicePara
                     break;
                 case NGS2_VOICE_EVENT_KILL:
                     if (v->kind == VOICE_KIND_SAMPLER) {
+                        if (v->flags & NGS2_VOICE_STATE_PLAYING) {
+                            for (uint32_t c = 0; c < NGS2_MAX_CHANNELS; ++c) {
+                                if (fabsf(v->last_out8[c]) > 1e-4f) { v->declick_rem = 128u; break; }
+                            }
+                        }
                         sampler_clear_queue(v);
                         sampler_reset_decoder(v);
                     }
@@ -1264,7 +1294,33 @@ static ABI int32_t ngs2_system_render(uint64_t sys_handle, Ngs2RenderBufferInfo 
         for (uint32_t vi = 0; vi <= rk->max_voice_idx && vi < NGS2_MAX_RACK_VOICES; ++vi) {
             Ngs2Voice *v = rk->voices[vi];
             if (!v || v->kind != VOICE_KIND_SAMPLER) continue;
-            if (!(v->flags & NGS2_VOICE_STATE_PLAYING) || (v->flags & NGS2_VOICE_STATE_PAUSED)) continue;
+            const int active = (v->flags & NGS2_VOICE_STATE_PLAYING) && !(v->flags & NGS2_VOICE_STATE_PAUSED);
+            if (!active) {
+                if (v->declick_rem == 0u) continue;
+                memset(sys->voice_tmp, 0, (size_t)N * NGS2_MAX_CHANNELS * sizeof(float));
+                uint32_t steps = v->declick_rem < N ? v->declick_rem : N;
+                float inv = 1.0f / (float)v->declick_rem;
+                for (uint32_t f = 0; f < steps; ++f) {
+                    float g = (float)(v->declick_rem - 1u - f) * inv;
+                    float *out_f = sys->voice_tmp + (size_t)f * NGS2_MAX_CHANNELS;
+                    for (uint32_t c = 0; c < NGS2_MAX_CHANNELS; ++c) out_f[c] = v->last_out8[c] * g;
+                }
+                v->declick_rem -= steps;
+                if (v->declick_rem == 0u) {
+                    memset(v->last_out8, 0, sizeof(v->last_out8));
+                } else {
+                    float rem_scale = (float)v->declick_rem * inv;
+                    for (uint32_t c = 0; c < NGS2_MAX_CHANNELS; ++c) v->last_out8[c] *= rem_scale;
+                }
+                for (uint32_t p = 0; p < NGS2_MAX_PORTS; ++p) {
+                    Ngs2Voice *dst = v->port_dest[p];
+                    float pv = v->port_vol[p];
+                    if (dst && dst->magic == NGS2_MAGIC_VOICE && dst->acc && pv != 0.0f) {
+                        mix_add_8ch(dst->acc, sys->voice_tmp, N, pv);
+                    }
+                }
+                continue;
+            }
 
             if (v->format.type == NGS2_WAVEFORM_ATRAC9) ++playing_at9;
             else if (v->format.type == NGS2_WAVEFORM_PCM_I16L) ++playing_pcm;
@@ -1272,6 +1328,14 @@ static ABI int32_t ngs2_system_render(uint64_t sys_handle, Ngs2RenderBufferInfo 
 
             sampler_pull(v, N, sampler_src);
             sampler_map_to_8ch(v, sampler_src, N, sys->voice_tmp);
+            v->declick_rem = 0u;
+            if (N > 0u) {
+                const float *last_f = sys->voice_tmp + (size_t)(N - 1u) * NGS2_MAX_CHANNELS;
+                for (uint32_t c = 0; c < NGS2_MAX_CHANNELS; ++c) {
+                    float s = last_f[c];
+                    v->last_out8[c] = isfinite(s) ? (s > 1.0f ? 1.0f : s < -1.0f ? -1.0f : s) : 0.0f;
+                }
+            }
 
             for (uint32_t p = 0; p < NGS2_MAX_PORTS; ++p) {
                 Ngs2Voice *dst = v->port_dest[p];
@@ -1337,7 +1401,8 @@ static ABI int32_t ngs2_system_render(uint64_t sys_handle, Ngs2RenderBufferInfo 
         uint32_t total_floats = write_frames * buf_ch[i];
         for (uint32_t s = 0; s < total_floats; ++s) {
             float x = src[s];
-            if (x > 1.0f) x = 1.0f;
+            if (!isfinite(x)) x = 0.0f;
+            else if (x > 1.0f) x = 1.0f;
             else if (x < -1.0f) x = -1.0f;
             out[s] = x;
         }

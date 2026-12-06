@@ -678,6 +678,181 @@ void CockpitPerformance() {
     ImGui::EndDisabled();
 }
 
+void CockpitGuide() {
+    struct GuideEntry {
+        int cat; // 0=STAGE, 1=ROUTE, 2=SECRET
+        std::string key;
+        std::string zh;
+        std::string en;
+        std::string ko;
+    };
+    static bool loaded = false;
+    static std::vector<GuideEntry> entries;
+    static std::string loaded_path;
+    static int guide_cat = 0; // 0=All, 1=Stages, 2=Routes, 3=Secrets
+    static int guide_lang = -1; // 0=ZH, 1=EN, 2=KO
+    static char search_buf[128]{};
+
+    if (guide_lang < 0) {
+        const auto& ml = MenuLanguage();
+        if (ml == L"简体中文" || ml == L"繁體中文") guide_lang = 0;
+        else if (ml == L"한국어") guide_lang = 2;
+        else guide_lang = 1;
+    }
+
+    if (!loaded) {
+        loaded = true;
+        std::vector<std::filesystem::path> candidates;
+        if (const char* env_p = std::getenv("SRWOGMD_GUIDE_TSV"); env_p && *env_p) {
+            candidates.emplace_back(std::u8string_view(reinterpret_cast<const char8_t*>(env_p)));
+        }
+        wchar_t exe_buf[MAX_PATH]{};
+        if (GetModuleFileNameW(nullptr, exe_buf, MAX_PATH)) {
+            const auto exe_dir = std::filesystem::path(exe_buf).parent_path();
+            candidates.push_back(exe_dir / L"srwogmd_guide.tsv");
+            candidates.push_back(exe_dir.parent_path() / L"srwogmd_guide.tsv");
+        }
+        for (const auto& p : candidates) {
+            std::error_code ec;
+            if (!std::filesystem::is_regular_file(p, ec)) continue;
+            std::FILE* f = _wfopen(p.c_str(), L"rb");
+            if (!f) continue;
+            std::fseek(f, 0, SEEK_END);
+            const long sz = std::ftell(f);
+            std::fseek(f, 0, SEEK_SET);
+            if (sz > 0 && sz < 8 * 1024 * 1024) {
+                std::string raw(size_t(sz), '\0');
+                const size_t n = std::fread(raw.data(), 1, raw.size(), f);
+                raw.resize(n);
+                // Strip UTF-8 BOM if present
+                size_t pos = (raw.size() >= 3 && u8(raw[0]) == 0xEF && u8(raw[1]) == 0xBB && u8(raw[2]) == 0xBF) ? 3 : 0;
+                while (pos < raw.size()) {
+                    size_t nl = raw.find('\n', pos);
+                    if (nl == std::string::npos) nl = raw.size();
+                    std::string line = raw.substr(pos, nl - pos);
+                    pos = nl + 1;
+                    while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) line.pop_back();
+                    if (line.empty() || line[0] == '#') continue;
+                    size_t t1 = line.find('\t');
+                    if (t1 == std::string::npos) continue;
+                    size_t t2 = line.find('\t', t1 + 1);
+                    if (t2 == std::string::npos) continue;
+                    size_t t3 = line.find('\t', t2 + 1);
+                    if (t3 == std::string::npos) continue;
+                    size_t t4 = line.find('\t', t3 + 1);
+                    if (t4 == std::string::npos) continue;
+                    const std::string cat_s = line.substr(0, t1);
+                    GuideEntry e;
+                    e.cat = (cat_s == "STAGE") ? 0 : (cat_s == "ROUTE") ? 1 : 2;
+                    e.key = line.substr(t1 + 1, t2 - t1 - 1);
+                    e.zh  = line.substr(t2 + 1, t3 - t2 - 1);
+                    e.en  = line.substr(t3 + 1, t4 - t3 - 1);
+                    e.ko  = line.substr(t4 + 1);
+                    entries.push_back(std::move(e));
+                }
+                loaded_path = p.string();
+            }
+            std::fclose(f);
+            if (!entries.empty()) break;
+        }
+    }
+
+    // Header & language switcher
+    const char* cat_labels_zh[] = { "全部", "关卡 SR 点", "路线分歧 & 结局", "隐藏机体 / 武器 / 芯片" };
+    const char* cat_labels_en[] = { "All", "Stages & SR", "Routes & Ending", "Secrets" };
+    const char* cat_labels_ko[] = { "전체", "스테이지 SR", "루트 분기 & 엔딩", "숨겨진 요소" };
+    const char** cat_labels = (guide_lang == 0) ? cat_labels_zh : (guide_lang == 2) ? cat_labels_ko : cat_labels_en;
+
+    for (int c = 0; c < 4; ++c) {
+        if (c > 0) ImGui::SameLine();
+        const bool sel = (guide_cat == c);
+        ImGui::PushStyleColor(ImGuiCol_Button, sel ? ImVec4(.18f, .55f, .72f, 1.0f) : ImVec4(.07f, .16f, .24f, 1.0f));
+        ImGui::PushID(100 + c);
+        if (ImGui::Button(cat_labels[c])) guide_cat = c;
+        ImGui::PopID();
+        ImGui::PopStyleColor();
+    }
+
+    ImGui::SameLine(0.0f, 18.0f * base_scale);
+    const char* lang_btns[] = { "中文", "EN", "한국어" };
+    for (int l = 0; l < 3; ++l) {
+        if (l > 0) ImGui::SameLine();
+        const bool sel = (guide_lang == l);
+        ImGui::PushStyleColor(ImGuiCol_Button, sel ? ImVec4(.24f, .64f, .44f, 1.0f) : ImVec4(.07f, .16f, .24f, 1.0f));
+        ImGui::PushID(200 + l);
+        if (ImGui::Button(lang_btns[l])) guide_lang = l;
+        ImGui::PopID();
+        ImGui::PopStyleColor();
+    }
+
+    if (guide_lang == 2) {
+        ImGui::TextColored(ImVec4(1.0f, 0.80f, 0.35f, 1.0f), "%s",
+            "※ 한국어 가이드는 자동/커뮤니티 번역으로, 일부 기체명·용어가 게임 내 공식 표기와 다를 수 있습니다.");
+    }
+
+    // Search bar
+    ImGui::SetNextItemWidth(340.0f * base_scale);
+    const char* search_hint = (guide_lang == 0) ? "搜索话数/关键词 (如 34, 拳帝, 月球)..."
+                            : (guide_lang == 2) ? "스테이지/키워드 검색 (예: 34, 쿠스트웰)..."
+                                                : "Filter stage or keyword (e.g. 34, Moon, Coustwell)...";
+    ImGui::InputTextWithHint("##guide-search", search_hint, search_buf, sizeof(search_buf));
+    if (search_buf[0]) {
+        ImGui::SameLine();
+        if (ImGui::Button("×##clear-search")) search_buf[0] = '\0';
+    }
+    ImGui::Separator();
+
+    if (entries.empty()) {
+        ImGui::TextColored(ImVec4(1.0f, 0.65f, 0.4f, 1.0f),
+            "Guide data file (srwogmd_guide.tsv) not found next to SRWOGMDRecomp.exe.");
+        return;
+    }
+
+    auto to_lower_ascii = [](const std::string& s) {
+        std::string r = s;
+        for (char& ch : r) if (ch >= 'A' && ch <= 'Z') ch = char(ch + ('a' - 'A'));
+        return r;
+    };
+    const std::string needle = to_lower_ascii(search_buf);
+
+    if (ImGui::BeginChild("##guide-scroll", ImVec2(0, 0), ImGuiChildFlags_None)) {
+        int shown = 0;
+        for (size_t i = 0; i < entries.size(); ++i) {
+            const auto& e = entries[i];
+            if (guide_cat == 1 && e.cat != 0) continue;
+            if (guide_cat == 2 && e.cat != 1) continue;
+            if (guide_cat == 3 && e.cat != 2) continue;
+
+            const std::string& body = (guide_lang == 0) ? e.zh : (guide_lang == 2) ? e.ko : e.en;
+            if (!needle.empty()) {
+                if (to_lower_ascii(e.key).find(needle) == std::string::npos &&
+                    to_lower_ascii(body).find(needle) == std::string::npos &&
+                    to_lower_ascii(e.zh).find(needle) == std::string::npos &&
+                    to_lower_ascii(e.en).find(needle) == std::string::npos) {
+                    continue;
+                }
+            }
+            const ImVec4 tag_col = (e.cat == 1) ? ImVec4(0.95f, 0.78f, 0.35f, 1.0f)
+                                 : (e.cat == 2) ? ImVec4(0.45f, 0.92f, 0.62f, 1.0f)
+                                                : ImVec4(0.40f, 0.85f, 1.00f, 1.0f);
+            ImGui::TextColored(tag_col, "[%s]", e.key.c_str());
+            ImGui::PushTextWrapPos(0.0f);
+            ImGui::TextUnformatted(body.c_str());
+            ImGui::PopTextWrapPos();
+            ImGui::Spacing();
+            ImGui::Separator();
+            ImGui::Spacing();
+            ++shown;
+        }
+        if (shown == 0) {
+            ImGui::TextDisabled("%s", (guide_lang == 0) ? "未找到匹配的攻略条目。"
+                                    : (guide_lang == 2) ? "일치하는 가이드 항목이 없습니다."
+                                                        : "No matching guide entries found.");
+        }
+    }
+    ImGui::EndChild();
+}
+
 void CockpitMenu() {
     auto& s=Ps4RtSettings::Get();
     const auto* viewport=ImGui::GetMainViewport();
@@ -698,7 +873,7 @@ void CockpitMenu() {
     ImGui::SetCursorPosX(ImGui::GetWindowWidth()-ImGui::GetStyle().WindowPadding.x-ImGui::GetFrameHeight());
     if(ImGui::Button("×##close",ImVec2(ImGui::GetFrameHeight(),ImGui::GetFrameHeight()))) keep_open=false;
     ImGui::Separator();
-    constexpr int order[]={0,1,2,3,4,5};
+    constexpr int order[]={0,1,2,7,3,4,5};
     constexpr int count=std::size(order);
     if(!ImGui::GetIO().WantTextInput && !cockpit_exit_confirmation) {
         const int step=ImGui::IsKeyPressed(ImGuiKey_GamepadR1,false)||ImGui::IsKeyPressed(ImGuiKey_E,false)?1:
@@ -710,8 +885,10 @@ void CockpitMenu() {
         }
     }
     const float footer=ImGui::GetTextLineHeightWithSpacing()*2+ImGui::GetFrameHeightWithSpacing();
-    const char* tabs[]={Tr(L"Display",L"Affichage"),Tr(L"Image",L"Image"),Tr(L"Cheats",L"Triches"),Tr(L"Smoothness",L"Fluidité"),Tr(L"Controller",L"Manette"),Tr(L"Performance",L"Performances"),Tr(L"Tweaks",L"Ajustements")};
-    if(requested_tab>=0) {s.menu_tab=std::clamp(requested_tab,0,6);requested_tab=-1;dirty=true;}
+    const char* guide_tab_lbl = (MenuLanguage()==L"简体中文" || MenuLanguage()==L"繁體中文" || MenuLanguage()==L"日本語")
+        ? "攻略" : (MenuLanguage()==L"한국어" ? "가이드" : "Guide");
+    const char* tabs[]={Tr(L"Display",L"Affichage"),Tr(L"Image",L"Image"),Tr(L"Cheats",L"Triches"),Tr(L"Smoothness",L"Fluidité"),Tr(L"Controller",L"Manette"),Tr(L"Performance",L"Performances"),Tr(L"Tweaks",L"Ajustements"),guide_tab_lbl};
+    if(requested_tab>=0) {s.menu_tab=std::clamp(requested_tab,0,7);requested_tab=-1;dirty=true;}
     const int columns=ImGui::GetContentRegionAvail().x<850*base_scale?4:count;
     if(ImGui::BeginTable("##cockpit-tabs",columns,ImGuiTableFlags_SizingStretchSame)) {
         for(int tab:order) {
@@ -738,11 +915,11 @@ void CockpitMenu() {
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,ImVec2(12*base_scale,10*base_scale));
     ImGui::PushID(s.menu_tab.load());
     if(ImGui::BeginChild("##live-controls",ImVec2(0,-footer))) {
-        switch(s.menu_tab.load()) {case 0:CockpitDisplay();break;case 1:CockpitImage();break;case 2:CockpitCheats();break;case 3:CockpitSmoothness();break;case 4:CockpitController();break;case 6:CockpitTweaks();break;default:CockpitPerformance();break;}
+        switch(s.menu_tab.load()) {case 0:CockpitDisplay();break;case 1:CockpitImage();break;case 2:CockpitCheats();break;case 3:CockpitSmoothness();break;case 4:CockpitController();break;case 6:CockpitTweaks();break;case 7:CockpitGuide();break;default:CockpitPerformance();break;}
     }
     ImGui::EndChild();ImGui::PopID();ImGui::PopStyleVar();
     ImGui::Separator();
-    ImGui::TextWrapped("%s",Tr(L"Tabs: L1 / R1 or Q / E. Insert: close.",L"Onglets : L1 / R1 ou Q / E. Inser : fermer."));
+    ImGui::TextWrapped("%s  |  F1: Cheats  ·  F2: Guide",Tr(L"Tabs: L1 / R1 or Q / E. Insert: close.",L"Onglets : L1 / R1 ou Q / E. Inser : fermer."));
     const float buttons=ImGui::CalcTextSize(Tr(L"Exit game",L"Quitter le jeu")).x+ImGui::CalcTextSize(Tr(L"Resume",L"Reprendre")).x+90*base_scale;
     ImGui::SetCursorPosX(ImGui::GetCursorPosX()+std::max(0.0f,ImGui::GetContentRegionAvail().x-buttons));
     if(ImGui::Button(Tr(L"Exit game",L"Quitter le jeu"))) {cockpit_exit_confirmation=true;ImGui::OpenPopup("##so5-exit");}

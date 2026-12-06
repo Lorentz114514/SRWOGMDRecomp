@@ -71,8 +71,16 @@ static _Atomic bool gamepad_topology_changed=true;
 static bool keyboard_only;
 static _Atomic int active_prompt_style=RUNTIME_PROMPT_KEYBOARD_MOUSE;
 static int forced_prompt_style=-1;
+static _Atomic uint64_t wheel_up_until_us=0;
+static _Atomic uint64_t wheel_down_until_us=0;
+static uint64_t now_us(void);
 void runtime_pad_devices_changed(void) {
     atomic_store_explicit(&gamepad_topology_changed,true,memory_order_relaxed);
+}
+void runtime_pad_mouse_wheel(float y) {
+    const uint64_t until=now_us()+70000u;
+    if (y>0.0f) atomic_store_explicit(&wheel_up_until_us,until,memory_order_relaxed);
+    else if (y<0.0f) atomic_store_explicit(&wheel_down_until_us,until,memory_order_relaxed);
 }
 int runtime_pad_active_prompt_style(void) {
     return atomic_load_explicit(&active_prompt_style,memory_order_relaxed);
@@ -232,8 +240,16 @@ static const struct { const char *name; uint32_t ps; } ps_names[]={
     {"up",BTN_UP}, {"down",BTN_DOWN}, {"left",BTN_LEFT}, {"right",BTN_RIGHT},
 };
 typedef struct { int source; uint32_t ps; } ButtonSource;
-typedef struct { ButtonSource entries[96]; size_t count; } ButtonMap;
-enum { SRC_MOUSE_LEFT = -10, SRC_MOUSE_RIGHT = -11, SRC_MOUSE_MIDDLE = -12 };
+typedef struct { ButtonSource entries[128]; size_t count; } ButtonMap;
+enum {
+    SRC_MOUSE_LEFT = -10,
+    SRC_MOUSE_RIGHT = -11,
+    SRC_MOUSE_MIDDLE = -12,
+    SRC_MOUSE_X1 = -13,
+    SRC_MOUSE_X2 = -14,
+    SRC_WHEEL_UP = -15,
+    SRC_WHEEL_DOWN = -16,
+};
 static ButtonMap pad_map={{
     {SDL_GAMEPAD_BUTTON_SOUTH,BTN_CROSS}, {SDL_GAMEPAD_BUTTON_EAST,BTN_CIRCLE},
     {SDL_GAMEPAD_BUTTON_WEST,BTN_SQUARE}, {SDL_GAMEPAD_BUTTON_NORTH,BTN_TRIANGLE},
@@ -252,10 +268,8 @@ static const ButtonMap default_key_map={{
     {SDL_SCANCODE_I,BTN_UP}, {SDL_SCANCODE_K,BTN_DOWN}, {SDL_SCANCODE_J,BTN_LEFT}, {SDL_SCANCODE_L,BTN_RIGHT},
 },17};
 static ButtonMap key_map;
-static SDL_Scancode key_axes[8]={
-    SDL_SCANCODE_A,SDL_SCANCODE_D,SDL_SCANCODE_W,SDL_SCANCODE_S,
-    SDL_SCANCODE_LEFT,SDL_SCANCODE_RIGHT,SDL_SCANCODE_UP,SDL_SCANCODE_DOWN
-};
+static int key_axes[8][4];
+static int key_axes_count[8];
 
 static char *trim(char *text) {
     while (*text==' ' || *text=='\t') ++text;
@@ -323,22 +337,36 @@ static int apply_button_map(ButtonMap *map, const char *spec, bool keyboard) {
 }
 
 static int srw_token_to_source(const char *tok) {
-    if (!tok || !*tok) return 0;
+    if (!tok || !*tok || !SDL_strcasecmp(tok, "none")) return 0;
     if (!SDL_strcasecmp(tok, "Mouse0") || !SDL_strcasecmp(tok, "MouseLeft")) return SRC_MOUSE_LEFT;
     if (!SDL_strcasecmp(tok, "Mouse1") || !SDL_strcasecmp(tok, "MouseRight")) return SRC_MOUSE_RIGHT;
     if (!SDL_strcasecmp(tok, "Mouse2") || !SDL_strcasecmp(tok, "MouseMiddle")) return SRC_MOUSE_MIDDLE;
+    if (!SDL_strcasecmp(tok, "Mouse3") || !SDL_strcasecmp(tok, "MouseX1") || !SDL_strcasecmp(tok, "MouseBack")) return SRC_MOUSE_X1;
+    if (!SDL_strcasecmp(tok, "Mouse4") || !SDL_strcasecmp(tok, "MouseX2") || !SDL_strcasecmp(tok, "MouseForward")) return SRC_MOUSE_X2;
+    if (!SDL_strcasecmp(tok, "WheelUp") || !SDL_strcasecmp(tok, "MouseWheelUp")) return SRC_WHEEL_UP;
+    if (!SDL_strcasecmp(tok, "WheelDown") || !SDL_strcasecmp(tok, "MouseWheelDown")) return SRC_WHEEL_DOWN;
     const char *mapped = tok;
     if (!SDL_strcasecmp(tok, "Enter")) mapped = "Return";
     else if (!SDL_strcasecmp(tok, "Esc")) mapped = "Escape";
-    else if (!SDL_strcasecmp(tok, "Shift") || !SDL_strcasecmp(tok, "LShift")) mapped = "Left Shift";
-    else if (!SDL_strcasecmp(tok, "RShift")) mapped = "Right Shift";
-    else if (!SDL_strcasecmp(tok, "Ctrl") || !SDL_strcasecmp(tok, "LCtrl")) mapped = "Left Ctrl";
-    else if (!SDL_strcasecmp(tok, "RCtrl")) mapped = "Right Ctrl";
-    else if (!SDL_strcasecmp(tok, "Alt") || !SDL_strcasecmp(tok, "LAlt")) mapped = "Left Alt";
-    else if (!SDL_strcasecmp(tok, "RAlt")) mapped = "Right Alt";
+    else if (!SDL_strcasecmp(tok, "Shift") || !SDL_strcasecmp(tok, "LShift") || !SDL_strcasecmp(tok, "LeftShift")) mapped = "Left Shift";
+    else if (!SDL_strcasecmp(tok, "RShift") || !SDL_strcasecmp(tok, "RightShift")) mapped = "Right Shift";
+    else if (!SDL_strcasecmp(tok, "Ctrl") || !SDL_strcasecmp(tok, "LCtrl") || !SDL_strcasecmp(tok, "LeftCtrl")) mapped = "Left Ctrl";
+    else if (!SDL_strcasecmp(tok, "RCtrl") || !SDL_strcasecmp(tok, "RightCtrl")) mapped = "Right Ctrl";
+    else if (!SDL_strcasecmp(tok, "Alt") || !SDL_strcasecmp(tok, "LAlt") || !SDL_strcasecmp(tok, "LeftAlt")) mapped = "Left Alt";
+    else if (!SDL_strcasecmp(tok, "RAlt") || !SDL_strcasecmp(tok, "RightAlt")) mapped = "Right Alt";
+    else if (!SDL_strcasecmp(tok, "Keypad0") || !SDL_strcasecmp(tok, "Numpad0")) mapped = "Keypad 0";
+    else if (!SDL_strcasecmp(tok, "Keypad1") || !SDL_strcasecmp(tok, "Numpad1")) mapped = "Keypad 1";
+    else if (!SDL_strcasecmp(tok, "Keypad2") || !SDL_strcasecmp(tok, "Numpad2")) mapped = "Keypad 2";
+    else if (!SDL_strcasecmp(tok, "Keypad3") || !SDL_strcasecmp(tok, "Numpad3")) mapped = "Keypad 3";
+    else if (!SDL_strcasecmp(tok, "Keypad4") || !SDL_strcasecmp(tok, "Numpad4")) mapped = "Keypad 4";
+    else if (!SDL_strcasecmp(tok, "Keypad5") || !SDL_strcasecmp(tok, "Numpad5")) mapped = "Keypad 5";
+    else if (!SDL_strcasecmp(tok, "Keypad6") || !SDL_strcasecmp(tok, "Numpad6")) mapped = "Keypad 6";
+    else if (!SDL_strcasecmp(tok, "Keypad7") || !SDL_strcasecmp(tok, "Numpad7")) mapped = "Keypad 7";
+    else if (!SDL_strcasecmp(tok, "Keypad8") || !SDL_strcasecmp(tok, "Numpad8")) mapped = "Keypad 8";
+    else if (!SDL_strcasecmp(tok, "Keypad9") || !SDL_strcasecmp(tok, "Numpad9")) mapped = "Keypad 9";
     const int sc = (int)binding_scancode(mapped);
-    if (sc == SDL_SCANCODE_UNKNOWN || sc == SDL_SCANCODE_F1 || sc == SDL_SCANCODE_F11 ||
-        sc == SDL_SCANCODE_F12 || sc == SDL_SCANCODE_INSERT) {
+    if (sc == SDL_SCANCODE_UNKNOWN || sc == SDL_SCANCODE_F1 || sc == SDL_SCANCODE_F2 ||
+        sc == SDL_SCANCODE_F11 || sc == SDL_SCANCODE_F12 || sc == SDL_SCANCODE_INSERT) {
         return 0;
     }
     return sc;
@@ -365,6 +393,30 @@ static void bind_srw_list(const char *spec, uint32_t ps_btn) {
     }
 }
 
+static void bind_srw_axis_list(int axis_idx, const char *spec) {
+    if (axis_idx < 0 || axis_idx >= 8) return;
+    key_axes_count[axis_idx] = 0;
+    if (!spec || !*spec) return;
+    char copy[256];
+    snprintf(copy, sizeof(copy), "%s", spec);
+    char *p = copy;
+    while (p && key_axes_count[axis_idx] < 4) {
+        char *sep = strchr(p, '|');
+        if (sep) *sep++ = 0;
+        const char *tok = trim(p);
+        p = sep;
+        if (!*tok) continue;
+        const int src = srw_token_to_source(tok);
+        if (!src) continue;
+        key_axes[axis_idx][key_axes_count[axis_idx]++] = src;
+    }
+}
+
+static const char *srw_env_or(const char *env_name, const char *fallback) {
+    const char *v = getenv(env_name);
+    return (v && *v) ? v : fallback;
+}
+
 static void load_button_maps(void) {
     const char *profile=getenv("PS4RT_KEY_PROFILE");
     const char *input_mode=getenv("PS4RT_INPUT_MODE");
@@ -373,39 +425,39 @@ static void load_button_maps(void) {
     const char *srw_data=getenv("SRWOGMD_DATA_DIR");
     const char *raw_kmap=getenv("PS4RT_KEY_MAP");
     int pad=0, keys=0, axis_count=0;
+    memset(key_axes, 0, sizeof(key_axes));
+    memset(key_axes_count, 0, sizeof(key_axes_count));
     if (srw_data && *srw_data && (!raw_kmap || !*raw_kmap)) {
         key_map.count=0;
-        bind_srw_list("W|Up",BTN_UP);
-        bind_srw_list("S|Down",BTN_DOWN);
-        bind_srw_list("A|Left",BTN_LEFT);
-        bind_srw_list("D|Right",BTN_RIGHT);
+        bind_srw_list(srw_env_or("SRWOGMD_KEY_UP",    "W|Up|WheelUp"),   BTN_UP);
+        bind_srw_list(srw_env_or("SRWOGMD_KEY_DOWN",  "S|Down|WheelDown"), BTN_DOWN);
+        bind_srw_list(srw_env_or("SRWOGMD_KEY_LEFT",  "A|Left"),         BTN_LEFT);
+        bind_srw_list(srw_env_or("SRWOGMD_KEY_RIGHT", "D|Right"),        BTN_RIGHT);
         const char *enter_env=getenv("SRWOGMD_ENTER_BUTTON");
         const uint32_t confirm_ps=(enter_env && !strcmp(enter_env,"1")) ? BTN_CROSS : BTN_CIRCLE;
         const uint32_t cancel_ps=(enter_env && !strcmp(enter_env,"1")) ? BTN_CIRCLE : BTN_CROSS;
-        const char *k_confirm=getenv("SRWOGMD_KEY_CONFIRM");
-        const char *k_cancel=getenv("SRWOGMD_KEY_CANCEL");
-        const char *k_tri=getenv("SRWOGMD_KEY_TRIANGLE");
-        const char *k_sq=getenv("SRWOGMD_KEY_SQUARE");
-        const char *k_l1=getenv("SRWOGMD_KEY_L1");
-        const char *k_r1=getenv("SRWOGMD_KEY_R1");
-        const char *k_l2=getenv("SRWOGMD_KEY_L2");
-        const char *k_r2=getenv("SRWOGMD_KEY_R2");
-        const char *k_opt=getenv("SRWOGMD_KEY_OPTIONS");
-        const char *k_tp=getenv("SRWOGMD_KEY_TOUCHPAD");
-        bind_srw_list((k_confirm && *k_confirm) ? k_confirm : "Return|Z|Space", confirm_ps);
-        bind_srw_list((k_cancel && *k_cancel) ? k_cancel : "Escape|X|Backspace", cancel_ps);
-        bind_srw_list((k_tri && *k_tri) ? k_tri : "C", BTN_TRIANGLE);
-        bind_srw_list((k_sq && *k_sq) ? k_sq : "V", BTN_SQUARE);
-        bind_srw_list((k_l1 && *k_l1) ? k_l1 : "Q", BTN_L1);
-        bind_srw_list((k_r1 && *k_r1) ? k_r1 : "E", BTN_R1);
-        bind_srw_list((k_l2 && *k_l2) ? k_l2 : "1", BTN_L2);
-        bind_srw_list((k_r2 && *k_r2) ? k_r2 : "3", BTN_R2);
-        bind_srw_list((k_opt && *k_opt) ? k_opt : "Tab", BTN_OPTIONS);
-        bind_srw_list((k_tp && *k_tp) ? k_tp : "M", CLICK_LEFT);
-        bind_srw_list("Z", BTN_L3);
-        bind_srw_list("C", BTN_R3);
-        const char *srw_axes[]={"","","","","Keypad 4","Keypad 6","Keypad 8","Keypad 2"};
-        for (size_t i=0;i<8;++i) key_axes[i]=srw_axes[i][0] ? binding_scancode(srw_axes[i]) : SDL_SCANCODE_UNKNOWN;
+        bind_srw_list(srw_env_or("SRWOGMD_KEY_CONFIRM",   "Mouse0|Enter|Space"), confirm_ps);
+        bind_srw_list(srw_env_or("SRWOGMD_KEY_CANCEL",    "Mouse1|Escape"),      cancel_ps);
+        bind_srw_list(srw_env_or("SRWOGMD_KEY_TRIANGLE",  "Mouse2|F"),           BTN_TRIANGLE);
+        bind_srw_list(srw_env_or("SRWOGMD_KEY_SQUARE",    "LeftShift|R"),        BTN_SQUARE);
+        bind_srw_list(srw_env_or("SRWOGMD_KEY_L1",        "Q|Mouse3"),           BTN_L1);
+        bind_srw_list(srw_env_or("SRWOGMD_KEY_R1",        "E|Mouse4"),           BTN_R1);
+        bind_srw_list(srw_env_or("SRWOGMD_KEY_L2",        "1|Z"),                BTN_L2);
+        bind_srw_list(srw_env_or("SRWOGMD_KEY_R2",        "3|X"),                BTN_R2);
+        bind_srw_list(srw_env_or("SRWOGMD_KEY_L3",        "V"),                  BTN_L3);
+        bind_srw_list(srw_env_or("SRWOGMD_KEY_R3",        "B"),                  BTN_R3);
+        bind_srw_list(srw_env_or("SRWOGMD_KEY_OPTIONS",   "Tab"),                BTN_OPTIONS);
+        bind_srw_list(srw_env_or("SRWOGMD_KEY_TOUCHPAD",  "C"),                  CLICK_LEFT);
+        bind_srw_list(srw_env_or("SRWOGMD_KEY_QUICKSKIP", "Backspace"),          BTN_OPTIONS | BTN_R1);
+        bind_srw_axis_list(0, srw_env_or("SRWOGMD_KEY_LS_LEFT",  ""));
+        bind_srw_axis_list(1, srw_env_or("SRWOGMD_KEY_LS_RIGHT", ""));
+        bind_srw_axis_list(2, srw_env_or("SRWOGMD_KEY_LS_UP",    ""));
+        bind_srw_axis_list(3, srw_env_or("SRWOGMD_KEY_LS_DOWN",  ""));
+        bind_srw_axis_list(4, srw_env_or("SRWOGMD_KEY_RS_LEFT",  "Keypad 4"));
+        bind_srw_axis_list(5, srw_env_or("SRWOGMD_KEY_RS_RIGHT", "Keypad 6"));
+        bind_srw_axis_list(6, srw_env_or("SRWOGMD_KEY_RS_UP",    "Keypad 8"));
+        bind_srw_axis_list(7, srw_env_or("SRWOGMD_KEY_RS_DOWN",  "Keypad 2"));
+        for (size_t i=0;i<8;++i) axis_count += key_axes_count[i];
         pad=apply_button_map(&pad_map,getenv("PS4RT_PAD_MAP"),false);
         keys=(int)key_map.count;
     } else {
@@ -417,7 +469,10 @@ static void load_button_maps(void) {
         }
         const char *defaults[]={azerty ? "Q" : "A","D",azerty ? "Z" : "W","S",
                                 "Left","Right","Up","Down"};
-        for (size_t i=0;i<8;++i) key_axes[i]=binding_scancode(defaults[i]);
+        for (size_t i=0;i<8;++i) {
+            SDL_Scancode sc=binding_scancode(defaults[i]);
+            if (sc!=SDL_SCANCODE_UNKNOWN) { key_axes[i][0]=(int)sc; key_axes_count[i]=1; }
+        }
         pad=apply_button_map(&pad_map,getenv("PS4RT_PAD_MAP"),false);
         keys=apply_button_map(&key_map,raw_kmap,true);
     }
@@ -438,7 +493,7 @@ static void load_button_maps(void) {
                 const SDL_Scancode key=binding_scancode(key_name);
                 for (size_t i=0;i<sizeof(axis_names)/sizeof(*axis_names);++i) {
                     if (!SDL_strcasecmp(axis_name,axis_names[i]) && key!=SDL_SCANCODE_UNKNOWN) {
-                        key_axes[i]=key; ++axis_count; break;
+                        key_axes[i][0]=(int)key; key_axes_count[i]=1; ++axis_count; break;
                     }
                 }
             }
@@ -480,35 +535,49 @@ void runtime_pad_refresh_keyboard(void) {
 static void key_axis(uint8_t *axis, bool negative, bool positive) {
     if (negative || positive) *axis=negative==positive ? 128 : negative ? 0 : 255;
 }
+static bool source_pressed(int src, const bool *k, uint32_t mbuttons, uint64_t now) {
+    if (src>=0) return k && k[src];
+    if (src==SRC_MOUSE_LEFT) return (mbuttons & SDL_BUTTON_LMASK)!=0;
+    if (src==SRC_MOUSE_RIGHT) return (mbuttons & SDL_BUTTON_RMASK)!=0;
+    if (src==SRC_MOUSE_MIDDLE) return (mbuttons & SDL_BUTTON_MMASK)!=0;
+    if (src==SRC_MOUSE_X1) return (mbuttons & SDL_BUTTON_X1MASK)!=0;
+    if (src==SRC_MOUSE_X2) return (mbuttons & SDL_BUTTON_X2MASK)!=0;
+    if (src==SRC_WHEEL_UP) return now < atomic_load_explicit(&wheel_up_until_us,memory_order_relaxed);
+    if (src==SRC_WHEEL_DOWN) return now < atomic_load_explicit(&wheel_down_until_us,memory_order_relaxed);
+    return false;
+}
+static bool axis_pressed(int axis_idx, const bool *k, uint32_t mbuttons, uint64_t now) {
+    for (int i=0;i<key_axes_count[axis_idx];++i) {
+        if (source_pressed(key_axes[axis_idx][i],k,mbuttons,now)) return true;
+    }
+    return false;
+}
 static void sample_keyboard(PadData *d, const bool *k) {
     if (!k) return;
     const uint32_t mbuttons=(SDL_WasInit(SDL_INIT_VIDEO) && SDL_GetMouseFocus()) ? SDL_GetMouseState(NULL,NULL) : 0;
+    const uint64_t now=now_us();
     for (size_t i=0;i<key_map.count;++i) {
-        const int src=key_map.entries[i].source;
-        bool pressed=false;
-        if (src>=0) pressed=k[src];
-        else if (src==SRC_MOUSE_LEFT) pressed=(mbuttons & SDL_BUTTON_LMASK)!=0;
-        else if (src==SRC_MOUSE_RIGHT) pressed=(mbuttons & SDL_BUTTON_RMASK)!=0;
-        else if (src==SRC_MOUSE_MIDDLE) pressed=(mbuttons & SDL_BUTTON_MMASK)!=0;
-        if (pressed) d->buttons|=key_map.entries[i].ps;
+        if (source_pressed(key_map.entries[i].source,k,mbuttons,now)) d->buttons|=key_map.entries[i].ps;
     }
     if (d->buttons & BTN_L2) d->l2=255;
     if (d->buttons & BTN_R2) d->r2=255;
-    key_axis(&d->left_x, key_axes[0]!=SDL_SCANCODE_UNKNOWN && k[key_axes[0]], key_axes[1]!=SDL_SCANCODE_UNKNOWN && k[key_axes[1]]);
-    key_axis(&d->left_y, key_axes[2]!=SDL_SCANCODE_UNKNOWN && k[key_axes[2]], key_axes[3]!=SDL_SCANCODE_UNKNOWN && k[key_axes[3]]);
-    key_axis(&d->right_x, key_axes[4]!=SDL_SCANCODE_UNKNOWN && k[key_axes[4]], key_axes[5]!=SDL_SCANCODE_UNKNOWN && k[key_axes[5]]);
-    key_axis(&d->right_y, key_axes[6]!=SDL_SCANCODE_UNKNOWN && k[key_axes[6]], key_axes[7]!=SDL_SCANCODE_UNKNOWN && k[key_axes[7]]);
+    key_axis(&d->left_x, axis_pressed(0,k,mbuttons,now), axis_pressed(1,k,mbuttons,now));
+    key_axis(&d->left_y, axis_pressed(2,k,mbuttons,now), axis_pressed(3,k,mbuttons,now));
+    key_axis(&d->right_x, axis_pressed(4,k,mbuttons,now), axis_pressed(5,k,mbuttons,now));
+    key_axis(&d->right_y, axis_pressed(6,k,mbuttons,now), axis_pressed(7,k,mbuttons,now));
 }
 static bool sample_keyboard_activity(const bool *k) {
     if (!k) return false;
     const uint32_t mbuttons=(SDL_WasInit(SDL_INIT_VIDEO) && SDL_GetMouseFocus()) ? SDL_GetMouseState(NULL,NULL) : 0;
-    if (mbuttons & (SDL_BUTTON_LMASK|SDL_BUTTON_RMASK|SDL_BUTTON_MMASK)) return true;
+    const uint64_t now=now_us();
+    if (mbuttons & (SDL_BUTTON_LMASK|SDL_BUTTON_RMASK|SDL_BUTTON_MMASK|SDL_BUTTON_X1MASK|SDL_BUTTON_X2MASK)) return true;
+    if (now < atomic_load_explicit(&wheel_up_until_us,memory_order_relaxed) ||
+        now < atomic_load_explicit(&wheel_down_until_us,memory_order_relaxed)) return true;
     for (size_t i=0;i<key_map.count;++i) {
-        const int src=key_map.entries[i].source;
-        if (src>=0 && k[src]) return true;
+        if (source_pressed(key_map.entries[i].source,k,mbuttons,now)) return true;
     }
-    for (size_t i=0;i<8;++i) {
-        if (key_axes[i]!=SDL_SCANCODE_UNKNOWN && k[key_axes[i]]) return true;
+    for (int i=0;i<8;++i) {
+        if (axis_pressed(i,k,mbuttons,now)) return true;
     }
     static const SDL_Scancode common_keys[]={
         SDL_SCANCODE_W, SDL_SCANCODE_A, SDL_SCANCODE_S, SDL_SCANCODE_D,

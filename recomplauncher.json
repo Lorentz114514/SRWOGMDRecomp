@@ -7,14 +7,14 @@
     {
       "id": "game",
       "role": "game",
-      "label": "Your legally dumped PS4 Super Robot Wars OG: The Moon Dwellers base game (.pkg) or decrypted folder (CUSA04712 / CUSA04590 / CUSA04713).",
+      "label": "Your legally dumped PS4 Super Robot Wars OG: The Moon Dwellers base game (.pkg) or decrypted folder (CUSA04712 / CUSA04590 / CUSA04713 / CUSA04711).",
       "formats": [
         { "type": "file", "extensions": ["pkg"] },
         { "type": "folder" }
       ],
       "check": {
         "file": "eboot.bin",
-        "ids": ["CUSA04712", "CUSA04590", "CUSA04713"]
+        "ids": ["CUSA04712", "CUSA04590", "CUSA04713", "CUSA04711"]
       },
       "dumps": [
         {
@@ -28,14 +28,14 @@
       "id": "update",
       "role": "update",
       "optional": true,
-      "label": "Optional PS4 v1.01 Update patch (.pkg) or decrypted folder (recommended; required for CUSA04712 v1.01 built-in cheats).",
+      "label": "Optional PS4 v1.01 Update patch (.pkg) or decrypted folder (recommended).",
       "formats": [
         { "type": "file", "extensions": ["pkg"] },
         { "type": "folder" }
       ],
       "check": {
         "file": "eboot.bin",
-        "ids": ["CUSA04712", "CUSA04590", "CUSA04713"]
+        "ids": ["CUSA04712", "CUSA04590", "CUSA04713", "CUSA04711"]
       },
       "dumps": [
         {
@@ -90,16 +90,31 @@
         "Input/Prompts": "auto",
         "Input/ConfirmButton": "circle",
         "Cheats/Enabled": "false",
-        "Key/Confirm": "Space|J|Mouse0",
-        "Key/Cancel": "Backspace|K|Mouse1",
-        "Key/Triangle": "U|R",
-        "Key/Square": "I|F",
-        "Key/L1": "Q",
-        "Key/R1": "E",
-        "Key/L2": "1",
-        "Key/R2": "3",
-        "Key/Options": "Escape|Enter",
-        "Key/TouchPad": "Tab"
+        "Key/Confirm": "Mouse0|Enter|Space",
+        "Key/Cancel": "Mouse1|Escape",
+        "Key/Triangle": "Mouse2|F",
+        "Key/Square": "LeftShift|R",
+        "Key/L1": "Q|Mouse3",
+        "Key/R1": "E|Mouse4",
+        "Key/L2": "1|Z",
+        "Key/R2": "3|X",
+        "Key/L3": "V",
+        "Key/R3": "B",
+        "Key/Options": "Tab",
+        "Key/TouchPad": "C",
+        "Key/QuickSkip": "Backspace",
+        "Key/DpadUp": "W|Up|WheelUp",
+        "Key/DpadDown": "S|Down|WheelDown",
+        "Key/DpadLeft": "A|Left",
+        "Key/DpadRight": "D|Right",
+        "Key/LStickUp": "",
+        "Key/LStickDown": "",
+        "Key/LStickLeft": "",
+        "Key/LStickRight": "",
+        "Key/RStickUp": "Keypad 8",
+        "Key/RStickDown": "Keypad 2",
+        "Key/RStickLeft": "Keypad 4",
+        "Key/RStickRight": "Keypad 6"
       }
     }
   ],
@@ -195,31 +210,61 @@
           { "label": "Confirm (Circle / Cross)", "key": "Key/Confirm" },
           { "label": "Cancel (Cross / Circle)", "key": "Key/Cancel" },
           { "label": "Triangle (Sub-Menu / Details)", "key": "Key/Triangle" },
-          { "label": "Square (Range / Skip)", "key": "Key/Square" },
+          { "label": "Square (Range / Fast-Forward)", "key": "Key/Square" },
           { "label": "L1 (Previous Unit / Tab)", "key": "Key/L1" },
           { "label": "R1 (Next Unit / Tab)", "key": "Key/R1" },
           { "label": "L2 (Zoom Out)", "key": "Key/L2" },
-          { "label": "R2 (Zoom In / Fast Advance)", "key": "Key/R2" },
+          { "label": "R2 (Zoom In)", "key": "Key/R2" },
+          { "label": "L3 (Left Stick Click)", "key": "Key/L3" },
+          { "label": "R3 (Right Stick Click)", "key": "Key/R3" },
           { "label": "Options (System Menu)", "key": "Key/Options" },
-          { "label": "TouchPad (Search / Map Info)", "key": "Key/TouchPad" }
+          { "label": "TouchPad (Search / Map Info)", "key": "Key/TouchPad" },
+          { "label": "Quick Skip Dialogue / Video (Options + R1)", "key": "Key/QuickSkip" },
+          { "label": "D-Pad Up (Menu / Cursor Up)", "key": "Key/DpadUp" },
+          { "label": "D-Pad Down (Menu / Cursor Down)", "key": "Key/DpadDown" },
+          { "label": "D-Pad Left (Menu / Cursor Left)", "key": "Key/DpadLeft" },
+          { "label": "D-Pad Right (Menu / Cursor Right)", "key": "Key/DpadRight" },
+          { "label": "Left Stick Up", "key": "Key/LStickUp" },
+          { "label": "Left Stick Down", "key": "Key/LStickDown" },
+          { "label": "Left Stick Left", "key": "Key/LStickLeft" },
+          { "label": "Left Stick Right", "key": "Key/LStickRight" },
+          { "label": "Right Stick Up (Camera)", "key": "Key/RStickUp" },
+          { "label": "Right Stick Down (Camera)", "key": "Key/RStickDown" },
+          { "label": "Right Stick Left (Camera)", "key": "Key/RStickLeft" },
+          { "label": "Right Stick Right (Camera)", "key": "Key/RStickRight" }
         ]
       },
       "defaults": {
-        "Key/Confirm": "Space|J|Mouse0",
-        "Key/Cancel": "Backspace|K|Mouse1",
-        "Key/Triangle": "U|R",
-        "Key/Square": "I|F",
-        "Key/L1": "Q",
-        "Key/R1": "E",
-        "Key/L2": "1",
-        "Key/R2": "3",
-        "Key/Options": "Escape|Enter",
-        "Key/TouchPad": "Tab"
+        "Key/Confirm": "Mouse0|Enter|Space",
+        "Key/Cancel": "Mouse1|Escape",
+        "Key/Triangle": "Mouse2|F",
+        "Key/Square": "LeftShift|R",
+        "Key/L1": "Q|Mouse3",
+        "Key/R1": "E|Mouse4",
+        "Key/L2": "1|Z",
+        "Key/R2": "3|X",
+        "Key/L3": "V",
+        "Key/R3": "B",
+        "Key/Options": "Tab",
+        "Key/TouchPad": "C",
+        "Key/QuickSkip": "Backspace",
+        "Key/DpadUp": "W|Up|WheelUp",
+        "Key/DpadDown": "S|Down|WheelDown",
+        "Key/DpadLeft": "A|Left",
+        "Key/DpadRight": "D|Right",
+        "Key/LStickUp": "",
+        "Key/LStickDown": "",
+        "Key/LStickLeft": "",
+        "Key/LStickRight": "",
+        "Key/RStickUp": "Keypad 8",
+        "Key/RStickDown": "Keypad 2",
+        "Key/RStickLeft": "Keypad 4",
+        "Key/RStickRight": "Keypad 6"
       }
     },
     {
       "id": "cheats_enabled",
-      "label": "Allow Built-in F1 Cheats (CUSA04712 v1.01)",
+      "label": "Allow Built-in F1 Cheats (All Supported Regions)",
       "group": "Cheats",
       "choices": [
         { "label": "Disabled (Pure Vanilla Experience)", "set": { "Cheats/Enabled": "false" } },
@@ -234,7 +279,7 @@
   ],
   "exit_codes": {
     "0": "ok",
-    "10": "Invalid or unsupported PS4 game dump selected (expected CUSA04712, CUSA04590, or CUSA04713).",
+    "10": "Invalid or unsupported PS4 game dump selected (expected CUSA04712, CUSA04590, CUSA04713, or CUSA04711).",
     "11": "Game files not prepared yet. Run Set Up in RecompLauncher first.",
     "12": "Required Vulkan 1.3 runtime or internal worker executable is missing."
   }

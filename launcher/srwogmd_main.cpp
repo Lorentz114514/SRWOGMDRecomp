@@ -41,7 +41,7 @@ constexpr int EXIT_NOT_PREPARED = 11;
 constexpr int EXIT_MISSING_RUNTIME = 12;
 
 bool is_supported_title_id(const std::string& id) {
-    return id == "CUSA04712" || id == "CUSA04590" || id == "CUSA04713";
+    return id == "CUSA04712" || id == "CUSA04590" || id == "CUSA04713" || id == "CUSA04711";
 }
 
 std::string wide_to_utf8(const std::wstring& w) {
@@ -349,7 +349,7 @@ int run_prepare(const PrepareArgs& args) {
         }
         std::string title_id = ps4rt::title_id_from_sfo(sfo_path);
         if (!is_supported_title_id(title_id)) {
-            std::fprintf(stderr, "ERROR: Unsupported Title ID '%s' (expected CUSA04712, CUSA04590, or CUSA04713)\n",
+            std::fprintf(stderr, "ERROR: Unsupported Title ID '%s' (expected CUSA04712, CUSA04590, CUSA04713, or CUSA04711)\n",
                          title_id.c_str());
             wrong_input("game", "Unsupported Title ID.");
             return EXIT_INVALID_GAME;
@@ -389,7 +389,7 @@ int run_prepare(const PrepareArgs& args) {
     std::string base_app_ver = "01.00";
     if (game_is_dir) {
         if (!fs::exists(args.game / L"eboot.bin")) {
-            std::fprintf(stderr, "ERROR: Selected folder does not contain eboot.bin (expected decrypted CUSA04712/CUSA04590/CUSA04713 folder)\n");
+            std::fprintf(stderr, "ERROR: Selected folder does not contain eboot.bin (expected decrypted CUSA04712/CUSA04590/CUSA04713/CUSA04711 folder)\n");
             wrong_input("game", "Missing eboot.bin in selected folder.");
             return EXIT_INVALID_GAME;
         }
@@ -406,7 +406,7 @@ int run_prepare(const PrepareArgs& args) {
             base_title_id = meta.title_id;
             if (!meta.app_ver.empty()) base_app_ver = meta.app_ver;
             if (!is_supported_title_id(base_title_id)) {
-                std::fprintf(stderr, "ERROR: Unsupported game PKG Title ID '%s'. Expected CUSA04712, CUSA04590, or CUSA04713.\n",
+                std::fprintf(stderr, "ERROR: Unsupported game PKG Title ID '%s'. Expected CUSA04712, CUSA04590, CUSA04713, or CUSA04711.\n",
                              base_title_id.c_str());
                 wrong_input("game", "Unsupported game PKG Title ID.");
                 return EXIT_INVALID_GAME;
@@ -422,14 +422,14 @@ int run_prepare(const PrepareArgs& args) {
                 return EXIT_INVALID_GAME;
             }
         } catch (const std::exception& e) {
-            std::fprintf(stderr, "ERROR: Invalid game package (%s). Expected CUSA04712, CUSA04590, or CUSA04713.\n", e.what());
+            std::fprintf(stderr, "ERROR: Invalid game package (%s). Expected CUSA04712, CUSA04590, CUSA04713, or CUSA04711.\n", e.what());
             wrong_input("game", "Invalid PS4 PKG header or corrupted file.");
             return EXIT_INVALID_GAME;
         }
     }
 
     if (!is_supported_title_id(base_title_id)) {
-        std::fprintf(stderr, "ERROR: Unsupported game Title ID '%s'. Expected CUSA04712, CUSA04590, or CUSA04713.\n",
+        std::fprintf(stderr, "ERROR: Unsupported game Title ID '%s'. Expected CUSA04712, CUSA04590, CUSA04713, or CUSA04711.\n",
                      base_title_id.c_str());
         wrong_input("game", "Unsupported Title ID.");
         return EXIT_INVALID_GAME;
@@ -648,6 +648,7 @@ int run_game(const fs::path& data_dir, bool check_imports, bool cpu_only) {
     else {
         if (title_id == "CUSA04590") orbis_lang = 0;
         else if (title_id == "CUSA04713") orbis_lang = 1;
+        else if (title_id == "CUSA04711") orbis_lang = 9;
         else orbis_lang = 10;
     }
 
@@ -678,6 +679,7 @@ int run_game(const fs::path& data_dir, bool check_imports, bool cpu_only) {
     set_env_utf8(L"PS4RT_LANGUAGE", std::to_string(orbis_lang));
     set_env_utf8(L"SRWOGMD_ENTER_BUTTON", std::to_string(enter_assign));
     set_env_utf8(L"SRWOGMD_DATA_DIR", wide_to_utf8(data_dir.wstring()));
+    set_env_utf8(L"SRWOGMD_GUIDE_TSV", wide_to_utf8((fs::path(exe_dir) / L"srwogmd_guide.tsv").wstring()));
     set_env_utf8(L"SRWOGMD_SETTINGS_INI", wide_to_utf8(ini_path.wstring()));
     set_env_utf8(L"SRWOGMD_FULLSCREEN", fullscreen ? "1" : "0");
     set_env_utf8(L"SRWOGMD_RESOLUTION", res_str);
@@ -711,9 +713,25 @@ int run_game(const fs::path& data_dir, bool check_imports, bool cpu_only) {
              {"Key/R1", L"SRWOGMD_KEY_R1"},
              {"Key/L2", L"SRWOGMD_KEY_L2"},
              {"Key/R2", L"SRWOGMD_KEY_R2"},
+             {"Key/L3", L"SRWOGMD_KEY_L3"},
+             {"Key/R3", L"SRWOGMD_KEY_R3"},
              {"Key/Options", L"SRWOGMD_KEY_OPTIONS"},
-             {"Key/TouchPad", L"SRWOGMD_KEY_TOUCHPAD"}}) {
-        if (!cfg[k].empty()) set_env_utf8(envk, cfg[k]);
+             {"Key/TouchPad", L"SRWOGMD_KEY_TOUCHPAD"},
+             {"Key/QuickSkip", L"SRWOGMD_KEY_QUICKSKIP"},
+             {"Key/DpadUp", L"SRWOGMD_KEY_UP"},
+             {"Key/DpadDown", L"SRWOGMD_KEY_DOWN"},
+             {"Key/DpadLeft", L"SRWOGMD_KEY_LEFT"},
+             {"Key/DpadRight", L"SRWOGMD_KEY_RIGHT"},
+             {"Key/LStickUp", L"SRWOGMD_KEY_LS_UP"},
+             {"Key/LStickDown", L"SRWOGMD_KEY_LS_DOWN"},
+             {"Key/LStickLeft", L"SRWOGMD_KEY_LS_LEFT"},
+             {"Key/LStickRight", L"SRWOGMD_KEY_LS_RIGHT"},
+             {"Key/RStickUp", L"SRWOGMD_KEY_RS_UP"},
+             {"Key/RStickDown", L"SRWOGMD_KEY_RS_DOWN"},
+             {"Key/RStickLeft", L"SRWOGMD_KEY_RS_LEFT"},
+             {"Key/RStickRight", L"SRWOGMD_KEY_RS_RIGHT"}}) {
+        auto it = cfg.find(k);
+        if (it != cfg.end()) set_env_utf8(envk, it->second.empty() ? "none" : it->second);
     }
     if (get_env_w(L"PS4RT_PREP_WORKERS").empty()) {
         set_env_utf8(L"PS4RT_PREP_WORKERS", "0");

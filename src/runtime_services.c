@@ -247,10 +247,10 @@ static ABI int32_t voice_info(uint32_t port,uint32_t *info) {
 }
 
 /* ---- Common dialogs: nothing is displayed; an opened dialog finishes. ---- */
-typedef struct { const char *name; int initialized, status; uint32_t button; } Dialog;
-static Dialog dialogs[]={{"CommonDialog",0,0,0},{"MsgDialog",0,0,0},{"SaveDataDialog",0,0,0},
-                         {"NpProfileDialog",0,0,0},{"NpCommerceDialog",0,0,0},{"ImeDialog",0,0,0},
-                         {"ErrorDialog",0,0,0},{"PlayGoDialog",0,0,0},{"HmdSetupDialog",0,0,0}};
+typedef struct { const char *name; int initialized, status; uint32_t button, mode; } Dialog;
+static Dialog dialogs[]={{"CommonDialog",0,0,0,0},{"MsgDialog",0,0,0,0},{"SaveDataDialog",0,0,0,0},
+                         {"NpProfileDialog",0,0,0,0},{"NpCommerceDialog",0,0,0,0},{"ImeDialog",0,0,0,0},
+                         {"ErrorDialog",0,0,0,0},{"PlayGoDialog",0,0,0,0},{"HmdSetupDialog",0,0,0,0}};
 #define DIALOG_RUNNING 2
 #define DIALOG_FINISHED 3
 #define DIALOG_NOT_FINISHED ((int32_t)0x80B80005)
@@ -331,6 +331,7 @@ static ABI int32_t error_term(void) { return dialog_term(6); }
 static int32_t dialog_open_mode(int i, const unsigned char *param, size_t mode_offset, uint32_t progress_mode) {
     if (!param) return DIALOG_ARG_NULL;
     uint32_t mode; memcpy(&mode,param+mode_offset,4);
+    dialogs[i].mode=mode;
     return mode==progress_mode ? dialog_open_progress(i) : dialog_open(i);
 }
 static ABI int32_t msg_init(void) { return dialog_init(1); }
@@ -339,7 +340,14 @@ static ABI int32_t msg_status(void) { return dialog_status(1); }
 static ABI int32_t msg_term(void) { return dialog_term(1); }
 static ABI int32_t msg_close(void) { return dialog_close(1); }
 static ABI int32_t msg_progress(uint32_t target, uint32_t value) { (void)value; return dialog_progress(1,target); }
-static ABI int32_t msg_result(unsigned char *out) { return dialog_result(1,out,0); }
+/* OrbisMsgDialogResult: int32 mode @0, int32 result @4 (0=OK), int32 buttonId @8 (1=OK/YES). */
+static ABI int32_t msg_result(unsigned char *out) {
+    if (dialogs[1].status!=DIALOG_FINISHED) return DIALOG_NOT_FINISHED;
+    if (!out) return DIALOG_ARG_NULL;
+    uint32_t values[3]={dialogs[1].mode,0,dialogs[1].button};
+    memcpy(out,values,sizeof(values));
+    return 0;
+}
 /* SaveDataDialog. OrbisSaveDataDialogParam: BaseParam (48), size, mode @52, dispType @56,
  * animParam @64, items @72, ..., userData @112. SaveDialogItems: userId @0, titleId @8,
  * dirName @16 (32-byte names), dirNameNum @24, newItem @32 (title @0), focusPos @40.
