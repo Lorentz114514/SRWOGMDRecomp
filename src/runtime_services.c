@@ -334,17 +334,97 @@ static int32_t dialog_open_mode(int i, const unsigned char *param, size_t mode_o
     dialogs[i].mode=mode;
     return mode==progress_mode ? dialog_open_progress(i) : dialog_open(i);
 }
-static ABI int32_t msg_init(void) { return dialog_init(1); }
-static ABI int32_t msg_open(const unsigned char *p) { return dialog_open_mode(1,p,56,2); }
-static ABI int32_t msg_status(void) { return dialog_status(1); }
-static ABI int32_t msg_term(void) { return dialog_term(1); }
-static ABI int32_t msg_close(void) { return dialog_close(1); }
+static struct {
+    int choosing;
+    uint32_t result_code;
+} msg_dialog;
+static ABI int32_t msg_init(void) {
+    msg_dialog.choosing=0; msg_dialog.result_code=0;
+    return dialog_init(1);
+}
+static ABI int32_t msg_open(const unsigned char *p) {
+    if (!p) return DIALOG_ARG_NULL;
+    if (!dialogs[1].initialized) return DIALOG_NOT_INITIALIZED;
+    msg_dialog.choosing=0; msg_dialog.result_code=0;
+    uint32_t mode=0; memcpy(&mode,p+56,4);
+    dialogs[1].mode=mode;
+    if (mode==2) return dialog_open_progress(1);
+    if (mode==1) {
+        const unsigned char *user_param=NULL;
+        memcpy(&user_param,p+64,8);
+        if (user_param) {
+            int32_t btype=0;
+            const char *msg=NULL;
+            const unsigned char *btn_param=NULL;
+            memcpy(&btype,user_param+0,4);
+            memcpy(&msg,user_param+8,8);
+            memcpy(&btn_param,user_param+16,8);
+            const int is_two_btn=(btype==1 || btype==3 || btype==6 || btype==7 || btype==9);
+            if (is_two_btn) {
+                const char *title=(msg && *msg) ? msg : "Confirm";
+                const char *lang=getenv("PS4RT_LANGUAGE");
+                const int is_ok_cancel=(btype==3 || btype==7);
+                const char *lbl1="Yes", *lbl2="No";
+                if (lang && !strcmp(lang,"10")) {
+                    lbl1=is_ok_cancel ? "\xE7\xA2\xBA\xE5\xAE\x9A" : "\xE6\x98\xAF";
+                    lbl2=is_ok_cancel ? "\xE5\x8F\x96\xE6\xB6\x88" : "\xE5\x90\xA6";
+                } else if (lang && !strcmp(lang,"11")) {
+                    lbl1=is_ok_cancel ? "\xE7\xA1\xAE\xE5\xAE\x9A" : "\xE6\x98\xAF";
+                    lbl2=is_ok_cancel ? "\xE5\x8F\x96\xE6\xB6\x88" : "\xE5\x90\xA6";
+                } else if (lang && !strcmp(lang,"0")) {
+                    lbl1=is_ok_cancel ? "OK" : "\xE3\x81\xAF\xE3\x81\x84";
+                    lbl2=is_ok_cancel ? "\xE3\x82\xAD\xE3\x83\xA3\xE3\x83\xB3\xE3\x82\xBB\xE3\x83\xAB" : "\xE3\x81\x84\xE3\x81\x84\xE3\x81\x88";
+                } else if (lang && !strcmp(lang,"9")) {
+                    lbl1=is_ok_cancel ? "\xED\x99\x95\xEC\x9D\xB8" : "\xEC\x98\x88";
+                    lbl2=is_ok_cancel ? "\xEC\xB7\xA8\xEC\x86\x8C" : "\xEC\x95\x84\xEB\x8B\x88\xEC\x98\xA4";
+                } else if (is_ok_cancel) {
+                    lbl1="OK"; lbl2="Cancel";
+                }
+                if (btype==9 && btn_param) {
+                    const char *m1=NULL, *m2=NULL;
+                    memcpy(&m1,btn_param+0,8);
+                    memcpy(&m2,btn_param+8,8);
+                    if (m1 && *m1) lbl1=m1;
+                    if (m2 && *m2) lbl2=m2;
+                }
+                const char *labels[2]={lbl1,lbl2};
+                const char *icons[2]={NULL,NULL};
+                const int focus=(btype==6 || btype==7) ? 1 : 0;
+                if (ps4rtgpu_choice_begin(title,labels,icons,2,focus)) {
+                    printf("Runtime: MsgDialog choice opened (buttonType=%d, focus=%d)\n",btype,focus);
+                    msg_dialog.choosing=1;
+                    dialogs[1].status=DIALOG_RUNNING;
+                    dialogs[1].button=0;
+                    return 0;
+                }
+            }
+        }
+    }
+    return dialog_open(1);
+}
+static ABI int32_t msg_status(void) {
+    if (msg_dialog.choosing) {
+        int choice=ps4rtgpu_choice_poll();
+        if (choice!=-1) {
+            msg_dialog.choosing=0;
+            dialogs[1].status=DIALOG_FINISHED;
+            if (choice==0) { msg_dialog.result_code=0; dialogs[1].button=1; }
+            else if (choice==1) { msg_dialog.result_code=0; dialogs[1].button=2; }
+            else { msg_dialog.result_code=1; dialogs[1].button=2; }
+            printf("Runtime: MsgDialog choice finished (choice=%d -> result=%u, button=%u)\n",
+                   choice,msg_dialog.result_code,dialogs[1].button);
+        }
+    }
+    return dialog_status(1);
+}
+static ABI int32_t msg_term(void) { msg_dialog.choosing=0; return dialog_term(1); }
+static ABI int32_t msg_close(void) { msg_dialog.choosing=0; return dialog_close(1); }
 static ABI int32_t msg_progress(uint32_t target, uint32_t value) { (void)value; return dialog_progress(1,target); }
-/* OrbisMsgDialogResult: int32 mode @0, int32 result @4 (0=OK), int32 buttonId @8 (1=OK/YES). */
+/* OrbisMsgDialogResult: int32 mode @0, int32 result @4 (0=OK, 1=CANCELED), int32 buttonId @8 (1=OK/YES, 2=NO). */
 static ABI int32_t msg_result(unsigned char *out) {
     if (dialogs[1].status!=DIALOG_FINISHED) return DIALOG_NOT_FINISHED;
     if (!out) return DIALOG_ARG_NULL;
-    uint32_t values[3]={dialogs[1].mode,0,dialogs[1].button};
+    uint32_t values[3]={dialogs[1].mode,msg_dialog.result_code,dialogs[1].button};
     memcpy(out,values,sizeof(values));
     return 0;
 }

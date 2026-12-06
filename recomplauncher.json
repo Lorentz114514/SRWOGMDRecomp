@@ -86,6 +86,7 @@
         "Display/Resolution": "1920x1080",
         "Display/TargetFPS": "60",
         "Display/VSync": "true",
+        "Display/AsyncShaders": "false",
         "System/Language": "auto",
         "Input/Prompts": "auto",
         "Input/ConfirmButton": "circle",
@@ -161,6 +162,16 @@
         { "label": "Disabled", "set": { "Display/VSync": "false" } }
       ],
       "defaults": { "Display/VSync": "true" }
+    },
+    {
+      "id": "async_shaders",
+      "label": "Async Shader Compilation",
+      "group": "Display",
+      "choices": [
+        { "label": "Disabled (Recommended — Accurate Battle Graphics)", "set": { "Display/AsyncShaders": "false" } },
+        { "label": "Enabled (Less Stutter, May Flicker on First Use)", "set": { "Display/AsyncShaders": "true" } }
+      ],
+      "defaults": { "Display/AsyncShaders": "false" }
     },
     {
       "id": "language",

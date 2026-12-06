@@ -661,6 +661,7 @@ int run_game(const fs::path& data_dir, bool check_imports, bool cpu_only) {
     const std::string fps_str = cfg["Display/TargetFPS"].empty() ? "60" : cfg["Display/TargetFPS"];
     const int fps_num = (fps_str == "Unlimited" || fps_str == "0") ? 0 : std::atoi(fps_str.c_str());
     const bool vsync_on = (cfg["Display/VSync"] != "false" && cfg["Display/VSync"] != "0");
+    const bool async_shaders = (cfg["Display/AsyncShaders"] == "true" || cfg["Display/AsyncShaders"] == "1");
     {
         std::ostringstream gini;
         gini << "display_mode=" << (fullscreen ? "borderless" : "windowed") << "\n"
@@ -668,7 +669,7 @@ int run_game(const fs::path& data_dir, bool check_imports, bool cpu_only) {
              << "render_resolution=" << res_str << "\n"
              << "vsync=" << (vsync_on ? 1 : 0) << "\n"
              << "fps_limit=" << fps_num << "\n"
-             << "async_shaders=1\n";
+             << "async_shaders=" << (async_shaders ? 1 : 0) << "\n";
         write_file_atomic(gpu_ini, gini.str());
     }
 
