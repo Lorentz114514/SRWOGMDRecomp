@@ -338,13 +338,15 @@ static int apply_button_map(ButtonMap *map, const char *spec, bool keyboard) {
 
 static int srw_token_to_source(const char *tok) {
     if (!tok || !*tok || !SDL_strcasecmp(tok, "none")) return 0;
-    if (!SDL_strcasecmp(tok, "Mouse0") || !SDL_strcasecmp(tok, "MouseLeft")) return SRC_MOUSE_LEFT;
-    if (!SDL_strcasecmp(tok, "Mouse1") || !SDL_strcasecmp(tok, "MouseRight")) return SRC_MOUSE_RIGHT;
-    if (!SDL_strcasecmp(tok, "Mouse2") || !SDL_strcasecmp(tok, "MouseMiddle")) return SRC_MOUSE_MIDDLE;
-    if (!SDL_strcasecmp(tok, "Mouse3") || !SDL_strcasecmp(tok, "MouseX1") || !SDL_strcasecmp(tok, "MouseBack")) return SRC_MOUSE_X1;
-    if (!SDL_strcasecmp(tok, "Mouse4") || !SDL_strcasecmp(tok, "MouseX2") || !SDL_strcasecmp(tok, "MouseForward")) return SRC_MOUSE_X2;
+    /* RecompLauncher uses 1-based mouse buttons: mouse1=LMB, mouse2=RMB, mouse3=MMB, mouse4=X1, mouse5=X2 */
+    if (!SDL_strcasecmp(tok, "mouse1") || !SDL_strcasecmp(tok, "MouseLeft") || !SDL_strcasecmp(tok, "Mouse0")) return SRC_MOUSE_LEFT;
+    if (!SDL_strcasecmp(tok, "mouse2") || !SDL_strcasecmp(tok, "MouseRight")) return SRC_MOUSE_RIGHT;
+    if (!SDL_strcasecmp(tok, "mouse3") || !SDL_strcasecmp(tok, "MouseMiddle")) return SRC_MOUSE_MIDDLE;
+    if (!SDL_strcasecmp(tok, "mouse4") || !SDL_strcasecmp(tok, "MouseX1") || !SDL_strcasecmp(tok, "MouseBack")) return SRC_MOUSE_X1;
+    if (!SDL_strcasecmp(tok, "mouse5") || !SDL_strcasecmp(tok, "MouseX2") || !SDL_strcasecmp(tok, "MouseForward")) return SRC_MOUSE_X2;
     if (!SDL_strcasecmp(tok, "WheelUp") || !SDL_strcasecmp(tok, "MouseWheelUp")) return SRC_WHEEL_UP;
     if (!SDL_strcasecmp(tok, "WheelDown") || !SDL_strcasecmp(tok, "MouseWheelDown")) return SRC_WHEEL_DOWN;
+    char kp_buf[32];
     const char *mapped = tok;
     if (!SDL_strcasecmp(tok, "Enter")) mapped = "Return";
     else if (!SDL_strcasecmp(tok, "Esc")) mapped = "Escape";
@@ -354,16 +356,20 @@ static int srw_token_to_source(const char *tok) {
     else if (!SDL_strcasecmp(tok, "RCtrl") || !SDL_strcasecmp(tok, "RightCtrl")) mapped = "Right Ctrl";
     else if (!SDL_strcasecmp(tok, "Alt") || !SDL_strcasecmp(tok, "LAlt") || !SDL_strcasecmp(tok, "LeftAlt")) mapped = "Left Alt";
     else if (!SDL_strcasecmp(tok, "RAlt") || !SDL_strcasecmp(tok, "RightAlt")) mapped = "Right Alt";
-    else if (!SDL_strcasecmp(tok, "Keypad0") || !SDL_strcasecmp(tok, "Numpad0")) mapped = "Keypad 0";
-    else if (!SDL_strcasecmp(tok, "Keypad1") || !SDL_strcasecmp(tok, "Numpad1")) mapped = "Keypad 1";
-    else if (!SDL_strcasecmp(tok, "Keypad2") || !SDL_strcasecmp(tok, "Numpad2")) mapped = "Keypad 2";
-    else if (!SDL_strcasecmp(tok, "Keypad3") || !SDL_strcasecmp(tok, "Numpad3")) mapped = "Keypad 3";
-    else if (!SDL_strcasecmp(tok, "Keypad4") || !SDL_strcasecmp(tok, "Numpad4")) mapped = "Keypad 4";
-    else if (!SDL_strcasecmp(tok, "Keypad5") || !SDL_strcasecmp(tok, "Numpad5")) mapped = "Keypad 5";
-    else if (!SDL_strcasecmp(tok, "Keypad6") || !SDL_strcasecmp(tok, "Numpad6")) mapped = "Keypad 6";
-    else if (!SDL_strcasecmp(tok, "Keypad7") || !SDL_strcasecmp(tok, "Numpad7")) mapped = "Keypad 7";
-    else if (!SDL_strcasecmp(tok, "Keypad8") || !SDL_strcasecmp(tok, "Numpad8")) mapped = "Keypad 8";
-    else if (!SDL_strcasecmp(tok, "Keypad9") || !SDL_strcasecmp(tok, "Numpad9")) mapped = "Keypad 9";
+    else if (!SDL_strncasecmp(tok, "Numpad", 6) || !SDL_strncasecmp(tok, "Keypad", 6) ||
+             (!SDL_strncasecmp(tok, "KP", 2) && (tok[2] == ' ' || tok[2] == '_' || (tok[2] >= '0' && tok[2] <= '9')))) {
+        const char *rest = tok + (!SDL_strncasecmp(tok, "KP", 2) ? 2 : 6);
+        while (*rest == ' ' || *rest == '_') ++rest;
+        if (*rest) {
+            if (!SDL_strcasecmp(rest, "Plus") || !SDL_strcasecmp(rest, "Add") || !strcmp(rest, "+")) rest = "Plus";
+            else if (!SDL_strcasecmp(rest, "Minus") || !SDL_strcasecmp(rest, "Subtract") || !strcmp(rest, "-")) rest = "Minus";
+            else if (!SDL_strcasecmp(rest, "Multiply") || !strcmp(rest, "*")) rest = "Multiply";
+            else if (!SDL_strcasecmp(rest, "Divide") || !strcmp(rest, "/")) rest = "Divide";
+            else if (!SDL_strcasecmp(rest, "Period") || !SDL_strcasecmp(rest, "Decimal") || !strcmp(rest, ".")) rest = "Period";
+            snprintf(kp_buf, sizeof(kp_buf), "Keypad %s", rest);
+            mapped = kp_buf;
+        }
+    }
     const int sc = (int)binding_scancode(mapped);
     if (sc == SDL_SCANCODE_UNKNOWN || sc == SDL_SCANCODE_F1 || sc == SDL_SCANCODE_F2 ||
         sc == SDL_SCANCODE_F11 || sc == SDL_SCANCODE_F12 || sc == SDL_SCANCODE_INSERT) {
@@ -436,12 +442,12 @@ static void load_button_maps(void) {
         const char *enter_env=getenv("SRWOGMD_ENTER_BUTTON");
         const uint32_t confirm_ps=(enter_env && !strcmp(enter_env,"1")) ? BTN_CROSS : BTN_CIRCLE;
         const uint32_t cancel_ps=(enter_env && !strcmp(enter_env,"1")) ? BTN_CIRCLE : BTN_CROSS;
-        bind_srw_list(srw_env_or("SRWOGMD_KEY_CONFIRM",   "Mouse0|Enter|Space"), confirm_ps);
-        bind_srw_list(srw_env_or("SRWOGMD_KEY_CANCEL",    "Mouse1|Escape"),      cancel_ps);
-        bind_srw_list(srw_env_or("SRWOGMD_KEY_TRIANGLE",  "Mouse2|F"),           BTN_TRIANGLE);
+        bind_srw_list(srw_env_or("SRWOGMD_KEY_CONFIRM",   "mouse1|Enter|Space"), confirm_ps);
+        bind_srw_list(srw_env_or("SRWOGMD_KEY_CANCEL",    "mouse2|Escape"),      cancel_ps);
+        bind_srw_list(srw_env_or("SRWOGMD_KEY_TRIANGLE",  "mouse3|F"),           BTN_TRIANGLE);
         bind_srw_list(srw_env_or("SRWOGMD_KEY_SQUARE",    "LeftShift|R"),        BTN_SQUARE);
-        bind_srw_list(srw_env_or("SRWOGMD_KEY_L1",        "Q|Mouse3"),           BTN_L1);
-        bind_srw_list(srw_env_or("SRWOGMD_KEY_R1",        "E|Mouse4"),           BTN_R1);
+        bind_srw_list(srw_env_or("SRWOGMD_KEY_L1",        "Q|mouse4"),           BTN_L1);
+        bind_srw_list(srw_env_or("SRWOGMD_KEY_R1",        "E|mouse5"),           BTN_R1);
         bind_srw_list(srw_env_or("SRWOGMD_KEY_L2",        "1|Z"),                BTN_L2);
         bind_srw_list(srw_env_or("SRWOGMD_KEY_R2",        "3|X"),                BTN_R2);
         bind_srw_list(srw_env_or("SRWOGMD_KEY_L3",        "V"),                  BTN_L3);

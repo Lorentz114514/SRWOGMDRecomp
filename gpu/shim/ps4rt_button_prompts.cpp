@@ -120,11 +120,11 @@ std::string clean_key_token(const char* env_name, const char* fallback) {
     if (lower == "return" || lower == "enter") return "ENT";
     if (lower == "escape" || lower == "esc") return "ESC";
     if (lower == "tab") return "TAB";
-    if (lower == "mouse0" || lower == "mouseleft") return "LMB";
-    if (lower == "mouse1" || lower == "mouseright") return "RMB";
-    if (lower == "mouse2" || lower == "mousemiddle") return "MMB";
-    if (lower == "mouse3" || lower == "mousex1" || lower == "mouseback") return "MB4";
-    if (lower == "mouse4" || lower == "mousex2" || lower == "mouseforward") return "MB5";
+    if (lower == "mouse1" || lower == "mouseleft" || lower == "mouse0") return "LMB";
+    if (lower == "mouse2" || lower == "mouseright") return "RMB";
+    if (lower == "mouse3" || lower == "mousemiddle") return "MMB";
+    if (lower == "mouse4" || lower == "mousex1" || lower == "mouseback") return "MB4";
+    if (lower == "mouse5" || lower == "mousex2" || lower == "mouseforward") return "MB5";
     if (lower == "wheelup" || lower == "mousewheelup") return "MW+";
     if (lower == "wheeldown" || lower == "mousewheeldown") return "MW-";
     if (lower == "lshift" || lower == "shift" || lower == "left shift" || lower == "leftshift") return "SHF";
@@ -137,6 +137,18 @@ std::string clean_key_token(const char* env_name, const char* fallback) {
     if (lower == "down") return "DN";
     if (lower == "left") return "LT";
     if (lower == "right") return "RT";
+    if (lower.rfind("numpad", 0) == 0 || lower.rfind("keypad", 0) == 0) {
+        size_t pos = 6;
+        while (pos < lower.size() && (lower[pos] == ' ' || lower[pos] == '_')) ++pos;
+        std::string rest = lower.substr(pos);
+        if (rest == "plus" || rest == "add" || rest == "+") return "KP+";
+        if (rest == "minus" || rest == "subtract" || rest == "-") return "KP-";
+        if (rest == "multiply" || rest == "*") return "KP*";
+        if (rest == "divide" || rest == "/") return "KP/";
+        if (rest == "period" || rest == "decimal" || rest == ".") return "KP.";
+        if (rest == "enter" || rest == "return") return "KPE";
+        if (!rest.empty()) return std::string("KP") + char(std::toupper(static_cast<unsigned char>(rest[0])));
+    }
 
     std::string up;
     for (char ch : tok) {
@@ -408,9 +420,9 @@ std::vector<uint8_t> build_styled_atlas(const std::vector<uint8_t>& orig_atlas, 
     }
 
     BadgePainter painter;
-    const std::string k_confirm = clean_key_token("SRWOGMD_KEY_CONFIRM", "Mouse0");
-    const std::string k_cancel  = clean_key_token("SRWOGMD_KEY_CANCEL", "Mouse1");
-    const std::string k_tri     = clean_key_token("SRWOGMD_KEY_TRIANGLE", "Mouse2");
+    const std::string k_confirm = clean_key_token("SRWOGMD_KEY_CONFIRM", "mouse1");
+    const std::string k_cancel  = clean_key_token("SRWOGMD_KEY_CANCEL", "mouse2");
+    const std::string k_tri     = clean_key_token("SRWOGMD_KEY_TRIANGLE", "mouse3");
     const std::string k_sq      = clean_key_token("SRWOGMD_KEY_SQUARE", "LeftShift");
     const std::string k_l1      = clean_key_token("SRWOGMD_KEY_L1", "Q");
     const std::string k_r1      = clean_key_token("SRWOGMD_KEY_R1", "E");

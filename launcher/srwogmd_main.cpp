@@ -397,8 +397,20 @@ int run_prepare(const PrepareArgs& args) {
         if (fs::exists(in_sfo)) {
             base_title_id = ps4rt::title_id_from_sfo(in_sfo);
             try { base_app_ver = ps4rt::string_from_sfo(in_sfo, "APP_VER"); } catch (...) {}
+            std::string cat;
+            try { cat = ps4rt::string_from_sfo(in_sfo, "CATEGORY"); } catch (...) {}
+            if (cat == "gp") {
+                std::fprintf(stderr, "ERROR: Selected --game folder is an update patch (CATEGORY=gp), not the base game. Select the base game folder for --game and the patch for --update.\n");
+                wrong_input("game", "Selected folder is an update patch, not base game.");
+                return EXIT_INVALID_GAME;
+            }
         } else {
             base_title_id = "CUSA04712";
+        }
+        if (!fs::exists(args.game / L"archive" / L"common.psarc") && !fs::exists(args.game / L"Dat")) {
+            std::fprintf(stderr, "ERROR: Selected --game folder is missing base game archives (archive/common.psarc). Please select a complete base game dump, not an update-only folder.\n");
+            wrong_input("game", "Incomplete base game folder (missing archive/common.psarc).");
+            return EXIT_INVALID_GAME;
         }
     } else {
         try {
@@ -704,6 +716,36 @@ int run_game(const fs::path& data_dir, bool check_imports, bool cpu_only) {
         SetEnvironmentVariableW(L"SRWOGMD_ZHCN_PSARC", nullptr);
     }
 
+    // Auto-migrate legacy v1.2.0/v1.2.1 0-based Mouse0..Mouse4 bindings to RecompLauncher 1-based mouse1..mouse5
+    bool legacy_zero_based_mouse = false;
+    for (const auto& [k, v] : cfg) {
+        if (k.rfind("Key/", 0) == 0 && (v.find("Mouse0") != std::string::npos || v.find("mouse0") != std::string::npos)) {
+            legacy_zero_based_mouse = true;
+            break;
+        }
+    }
+    auto migrate_mouse_tokens = [&](const std::string& val) -> std::string {
+        if (!legacy_zero_based_mouse || val.empty()) return val;
+        std::string out;
+        size_t pos = 0;
+        while (pos <= val.size()) {
+            size_t sep = val.find('|', pos);
+            std::string tok = (sep == std::string::npos) ? val.substr(pos) : val.substr(pos, sep - pos);
+            std::string lo = tok;
+            for (char& ch : lo) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+            if (lo == "mouse0") tok = "mouse1";
+            else if (lo == "mouse1") tok = "mouse2";
+            else if (lo == "mouse2") tok = "mouse3";
+            else if (lo == "mouse3") tok = "mouse4";
+            else if (lo == "mouse4") tok = "mouse5";
+            if (!out.empty()) out.push_back('|');
+            out += tok;
+            if (sep == std::string::npos) break;
+            pos = sep + 1;
+        }
+        return out;
+    };
+
     // Pass custom keyboard/mouse bindings from settings.ini to runtime_pad
     for (const auto& [k, envk] : std::vector<std::pair<std::string, const wchar_t*>>{
              {"Key/Confirm", L"SRWOGMD_KEY_CONFIRM"},
@@ -732,7 +774,7 @@ int run_game(const fs::path& data_dir, bool check_imports, bool cpu_only) {
              {"Key/RStickLeft", L"SRWOGMD_KEY_RS_LEFT"},
              {"Key/RStickRight", L"SRWOGMD_KEY_RS_RIGHT"}}) {
         auto it = cfg.find(k);
-        if (it != cfg.end()) set_env_utf8(envk, it->second.empty() ? "none" : it->second);
+        if (it != cfg.end()) set_env_utf8(envk, it->second.empty() ? "none" : migrate_mouse_tokens(it->second));
     }
     if (get_env_w(L"PS4RT_PREP_WORKERS").empty()) {
         set_env_utf8(L"PS4RT_PREP_WORKERS", "0");
