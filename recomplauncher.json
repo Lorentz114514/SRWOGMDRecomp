@@ -87,6 +87,7 @@
         "Display/TargetFPS": "60",
         "Display/VSync": "true",
         "Display/AsyncShaders": "false",
+        "Audio/MasterVolume": "100",
         "System/Language": "auto",
         "Input/Prompts": "auto",
         "Input/ConfirmButton": "circle",
@@ -172,6 +173,21 @@
         { "label": "Enabled (Less Stutter, May Flicker on First Use)", "set": { "Display/AsyncShaders": "true" } }
       ],
       "defaults": { "Display/AsyncShaders": "false" }
+    },
+    {
+      "id": "master_volume",
+      "label": "Master Volume (Audio Boost)",
+      "group": "Audio",
+      "choices": [
+        { "label": "50%", "set": { "Audio/MasterVolume": "50" } },
+        { "label": "75%", "set": { "Audio/MasterVolume": "75" } },
+        { "label": "100% (Default)", "set": { "Audio/MasterVolume": "100" } },
+        { "label": "125%", "set": { "Audio/MasterVolume": "125" } },
+        { "label": "150%", "set": { "Audio/MasterVolume": "150" } },
+        { "label": "175%", "set": { "Audio/MasterVolume": "175" } },
+        { "label": "200% (Max Boost)", "set": { "Audio/MasterVolume": "200" } }
+      ],
+      "defaults": { "Audio/MasterVolume": "100" }
     },
     {
       "id": "language",

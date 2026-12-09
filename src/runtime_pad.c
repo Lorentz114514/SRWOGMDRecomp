@@ -439,9 +439,9 @@ static void load_button_maps(void) {
         bind_srw_list(srw_env_or("SRWOGMD_KEY_DOWN",  "S|Down|WheelDown"), BTN_DOWN);
         bind_srw_list(srw_env_or("SRWOGMD_KEY_LEFT",  "A|Left"),         BTN_LEFT);
         bind_srw_list(srw_env_or("SRWOGMD_KEY_RIGHT", "D|Right"),        BTN_RIGHT);
-        const char *enter_env=getenv("SRWOGMD_ENTER_BUTTON");
-        const uint32_t confirm_ps=(enter_env && !strcmp(enter_env,"1")) ? BTN_CROSS : BTN_CIRCLE;
-        const uint32_t cancel_ps=(enter_env && !strcmp(enter_env,"1")) ? BTN_CIRCLE : BTN_CROSS;
+        const char *native_cross=getenv("SRWOGMD_NATIVE_CROSS");
+        const uint32_t confirm_ps=(native_cross && !strcmp(native_cross,"1")) ? BTN_CROSS : BTN_CIRCLE;
+        const uint32_t cancel_ps=(native_cross && !strcmp(native_cross,"1")) ? BTN_CIRCLE : BTN_CROSS;
         bind_srw_list(srw_env_or("SRWOGMD_KEY_CONFIRM",   "mouse1|Enter|Space"), confirm_ps);
         bind_srw_list(srw_env_or("SRWOGMD_KEY_CANCEL",    "mouse2|Escape"),      cancel_ps);
         bind_srw_list(srw_env_or("SRWOGMD_KEY_TRIANGLE",  "mouse3|F"),           BTN_TRIANGLE);
@@ -617,6 +617,13 @@ static void sample_host(PadData *d) {
     if (g) {
         for (size_t i=0;i<pad_map.count;++i)
             if (SDL_GetGamepadButton(g,(SDL_GamepadButton)pad_map.entries[i].source)) d->buttons|=pad_map.entries[i].ps;
+        if (ps4rtgpu_swap_confirm()) {
+            const uint32_t old_cross = d->buttons & BTN_CROSS;
+            const uint32_t old_circle = d->buttons & BTN_CIRCLE;
+            d->buttons &= ~(BTN_CROSS | BTN_CIRCLE);
+            if (old_cross) d->buttons |= BTN_CIRCLE;
+            if (old_circle) d->buttons |= BTN_CROSS;
+        }
         const uint32_t mapped=d->buttons;
         d->left_x=axis(SDL_GetGamepadAxis(g,SDL_GAMEPAD_AXIS_LEFTX)); d->left_y=axis(SDL_GetGamepadAxis(g,SDL_GAMEPAD_AXIS_LEFTY));
         d->right_x=axis(SDL_GetGamepadAxis(g,SDL_GAMEPAD_AXIS_RIGHTX)); d->right_y=axis(SDL_GetGamepadAxis(g,SDL_GAMEPAD_AXIS_RIGHTY));

@@ -10,6 +10,12 @@
 #include <string>
 #include <string_view>
 #include <mutex>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 #include "ps4rt_scene_preset.h"
 #include "ps4rt_ultrawide.h"
 
@@ -21,6 +27,22 @@ std::mutex settings_file_mutex;
 const char* Path() {
     const char* env = std::getenv("PS4RT_CONFIG");
     return env && env[0] ? env : "ps4rt.ini";
+}
+
+FILE* OpenConfigFile(const char* path, const wchar_t* wmode, const char* mode) {
+#ifdef _WIN32
+    if (!path || !*path) return nullptr;
+    int n = MultiByteToWideChar(CP_UTF8, 0, path, -1, nullptr, 0);
+    if (n > 0) {
+        std::wstring wpath(size_t(n), L'\0');
+        MultiByteToWideChar(CP_UTF8, 0, path, -1, wpath.data(), n);
+        if (FILE* f = _wfopen(wpath.c_str(), wmode)) return f;
+    }
+    return std::fopen(path, mode);
+#else
+    (void)wmode;
+    return std::fopen(path, mode);
+#endif
 }
 
 float Clamp(float v, float lo, float hi) {
@@ -58,7 +80,7 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         return;
     }
     if (key == "menu_tab") {
-        v.menu_tab = i >= 0 && i <= 6 ? i : 0;
+        v.menu_tab = i >= 0 && i <= 7 ? i : 0;
         return;
     }
     if (key == "upscaler") {
@@ -125,6 +147,10 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         v.anisotropy = Ps4RtGraphics::ParseAnisotropy(i);
     } else if (key == "vibration") {
         v.vibration = value.empty() ? 100 : std::clamp(i, 0, 100);
+    } else if (key == "master_volume") {
+        v.master_volume = value.empty() ? 100 : std::clamp(i, 0, 200);
+    } else if (key == "swap_confirm") {
+        v.swap_confirm = i != 0;
     } else if (key == "camera_follow") {
         v.camera_follow = i>=0 && i<Ps4RtCameraComfort::Count ? i : 0;
     } else if (key == "exploration_leader") {
@@ -177,7 +203,7 @@ void Load() {
         v.object_motion = v.jitter = false;
         v.preset = NativeAA;
     }
-    if (FILE* file = std::fopen(Path(), "r")) {
+    if (FILE* file = OpenConfigFile(Path(), L"r", "r")) {
         char line[256];
         while (std::fgets(line, sizeof(line), file)) {
             std::string text{line};
@@ -207,6 +233,7 @@ void Load() {
         {"PS4RT_STALE_READBACK", "stale_readback"},     {"PS4RT_FSR1", "fsr1"},
         {"PS4RT_RCAS", "rcas"},                        {"PS4RT_FRAMES_AHEAD", "frames_queued"},
         {"PS4RT_ANISOTROPY", "anisotropy"},            {"PS4RT_VIBRATION", "vibration"},
+        {"PS4RT_MASTER_VOLUME", "master_volume"},      {"PS4RT_SWAP_CONFIRM", "swap_confirm"},
     };
     for (const auto& [env, key] : env_keys) {
         if (const char* value = std::getenv(env); value && value[0]) {
@@ -349,7 +376,7 @@ bool ResolutionNeedsRestart() {
 void Save() {
     std::scoped_lock file_lock(settings_file_mutex);
     const auto& v = Get();
-    FILE* file = std::fopen(Path(), "w");
+    FILE* file = OpenConfigFile(Path(), L"w", "w");
     if (!file) {
         std::printf("Settings: cannot write %s\n", Path());
         return;
@@ -392,8 +419,9 @@ void Save() {
                      int(Ps4RtGraphics::Resolutions.size()) - 1)].data(),
                  v.engine_fps.load(), int(v.deferred_readback.load()), int(v.stale_readback.load()),
                  int(v.restart_unconfirmed.load()));
-    std::fprintf(file, "anisotropy=%d\nvibration=%d\nwindow_stretch=%d\n",
-                 v.anisotropy.load(), v.vibration.load(), int(v.window_stretch.load()));
+    std::fprintf(file, "anisotropy=%d\nvibration=%d\nmaster_volume=%d\nswap_confirm=%d\nwindow_stretch=%d\n",
+                 v.anisotropy.load(), v.vibration.load(), v.master_volume.load(),
+                 int(v.swap_confirm.load()), int(v.window_stretch.load()));
     std::fprintf(file, "camera_follow=%d\n",v.camera_follow.load());
     std::fprintf(file, "exploration_leader=%d\n",v.exploration_leader.load());
     std::fprintf(file, "exploration_leader_enabled=%d\n",int(v.exploration_leader_enabled.load()));

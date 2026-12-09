@@ -27,6 +27,7 @@
 
 extern "C" {
 int runtime_pad_active_prompt_style(void);
+int ps4rtgpu_swap_confirm(void);
 int runtime_memory_write_backing(uintptr_t address, const void* data, uint64_t size);
 uint64_t runtime_memory_clamp(uintptr_t address, uint64_t size);
 }
@@ -413,9 +414,33 @@ void draw_wasd_cluster_48(BadgePainter& painter, uint8_t* atlas, uint32_t rx, ui
     }
 }
 
-std::vector<uint8_t> build_styled_atlas(const std::vector<uint8_t>& orig_atlas, int style) {
+std::vector<uint8_t> build_styled_atlas(const std::vector<uint8_t>& orig_atlas, int style, bool swap_pad) {
     std::vector<uint8_t> out = orig_atlas;
-    if (style == STYLE_PLAYSTATION || out.size() != kAtlasBytes) {
+    if (out.size() != kAtlasBytes) {
+        return out;
+    }
+
+    struct ButtonSlot {
+        uint32_t x, y, w, h;
+        IconVariant var;
+    };
+    const ButtonSlot circle_slots[] = {{33, 852, 32, 32, VAR_ACTIVE}, {66, 852, 32, 32, VAR_DIM}, {429, 852, 32, 32, VAR_FLAT}};
+    const ButtonSlot cross_slots[]  = {{99, 852, 32, 32, VAR_ACTIVE}, {132, 852, 32, 32, VAR_DIM}, {462, 852, 32, 32, VAR_FLAT}};
+
+    if (style == STYLE_PLAYSTATION) {
+        if (swap_pad) {
+            // Physically swap original PS4 Circle and Cross icon tiles when Confirm/Cancel is swapped
+            for (int i = 0; i < 3; ++i) {
+                for (uint32_t y = 0; y < 32; ++y) {
+                    for (uint32_t x = 0; x < 32; ++x) {
+                        const ColorBGRA c0 = read_px(orig_atlas.data(), circle_slots[i].x + x, circle_slots[i].y + y);
+                        const ColorBGRA c1 = read_px(orig_atlas.data(), cross_slots[i].x + x, cross_slots[i].y + y);
+                        write_px(out.data(), circle_slots[i].x + x, circle_slots[i].y + y, c1.b, c1.g, c1.r, c1.a);
+                        write_px(out.data(), cross_slots[i].x + x, cross_slots[i].y + y, c0.b, c0.g, c0.r, c0.a);
+                    }
+                }
+            }
+        }
         return out;
     }
 
@@ -436,16 +461,12 @@ std::vector<uint8_t> build_styled_atlas(const std::vector<uint8_t>& orig_atlas, 
     const std::string k_down    = clean_key_token("SRWOGMD_KEY_DOWN", "S");
     const std::string k_left    = clean_key_token("SRWOGMD_KEY_LEFT", "A");
     const std::string k_right   = clean_key_token("SRWOGMD_KEY_RIGHT", "D");
-    const char* enter_env = std::getenv("SRWOGMD_ENTER_BUTTON");
-    const bool west_cross_confirm = (enter_env && std::strcmp(enter_env, "1") == 0);
+    const char* native_cross_env = std::getenv("SRWOGMD_NATIVE_CROSS");
+    const bool native_cross = (native_cross_env && std::strcmp(native_cross_env, "1") == 0);
 
-    const std::string k_circle_lbl = west_cross_confirm ? k_cancel : k_confirm;
-    const std::string k_cross_lbl  = west_cross_confirm ? k_confirm : k_cancel;
+    const std::string k_circle_lbl = native_cross ? k_cancel : k_confirm;
+    const std::string k_cross_lbl  = native_cross ? k_confirm : k_cancel;
 
-    struct ButtonSlot {
-        uint32_t x, y, w, h;
-        IconVariant var;
-    };
     auto paint_group = [&](const ButtonSlot* slots, size_t n, const std::string& label, bool circle_shape,
                            uint8_t br, uint8_t bg, uint8_t bb,
                            uint8_t fr, uint8_t fg, uint8_t fb,
@@ -456,8 +477,6 @@ std::vector<uint8_t> build_styled_atlas(const std::vector<uint8_t>& orig_atlas, 
         }
     };
 
-    const ButtonSlot circle_slots[] = {{33, 852, 32, 32, VAR_ACTIVE}, {66, 852, 32, 32, VAR_DIM}, {429, 852, 32, 32, VAR_FLAT}};
-    const ButtonSlot cross_slots[]  = {{99, 852, 32, 32, VAR_ACTIVE}, {132, 852, 32, 32, VAR_DIM}, {462, 852, 32, 32, VAR_FLAT}};
     const ButtonSlot tri_slots[]    = {{165, 852, 32, 32, VAR_ACTIVE}, {198, 852, 32, 32, VAR_DIM}, {0, 885, 32, 32, VAR_FLAT}};
     const ButtonSlot sq_slots[]     = {{231, 852, 32, 32, VAR_ACTIVE}, {264, 852, 32, 32, VAR_DIM}, {33, 885, 32, 32, VAR_FLAT}};
     const ButtonSlot l3_slots[]     = {{297, 852, 32, 32, VAR_ACTIVE}, {330, 852, 32, 32, VAR_DIM}, {66, 885, 32, 32, VAR_FLAT}};
@@ -510,8 +529,10 @@ std::vector<uint8_t> build_styled_atlas(const std::vector<uint8_t>& orig_atlas, 
         dp(392, 584, DP_GRAY, DP_GRAY, DP_GRAY, DP_GRAY);
         dp(441, 584, DP_DARK, DP_DARK, DP_DARK, DP_DARK);
     } else if (style == STYLE_XBOX) {
-        paint_group(circle_slots, 3, "B",    true,  235,  65,  65, 42, 18, 18, 255, 110, 110);
-        paint_group(cross_slots,  3, "A",    true,   75, 215,  90, 18, 42, 22, 115, 245, 125);
+        const ButtonSlot* xb_b = swap_pad ? cross_slots : circle_slots;
+        const ButtonSlot* xb_a = swap_pad ? circle_slots : cross_slots;
+        paint_group(xb_b,         3, "B",    true,  235,  65,  65, 42, 18, 18, 255, 110, 110);
+        paint_group(xb_a,         3, "A",    true,   75, 215,  90, 18, 42, 22, 115, 245, 125);
         paint_group(tri_slots,    3, "Y",    true,  235, 195,  55, 44, 38, 14, 255, 220,  85);
         paint_group(sq_slots,     3, "X",    true,   70, 155, 245, 18, 30, 52, 110, 190, 255);
         paint_group(l3_slots,     3, "LS",   true,  155, 165, 180, 28, 32, 38, 240, 244, 250);
@@ -525,8 +546,10 @@ std::vector<uint8_t> build_styled_atlas(const std::vector<uint8_t>& orig_atlas, 
         draw_help_touchpad_badge(painter, out.data(), 410, 456, "VIEW", 130, 210, 235, false);
         draw_help_touchpad_badge(painter, out.data(), 410, 489, "VIEW", 130, 210, 235, true);
     } else if (style == STYLE_SWITCH) {
-        paint_group(circle_slots, 3, "A",  true,  235,  80,  80, 34, 24, 28, 255, 145, 145);
-        paint_group(cross_slots,  3, "B",  true,  180, 190, 205, 30, 34, 42, 245, 248, 255);
+        const ButtonSlot* sw_a = swap_pad ? cross_slots : circle_slots;
+        const ButtonSlot* sw_b = swap_pad ? circle_slots : cross_slots;
+        paint_group(sw_a,         3, "A",  true,  235,  80,  80, 34, 24, 28, 255, 145, 145);
+        paint_group(sw_b,         3, "B",  true,  180, 190, 205, 30, 34, 42, 245, 248, 255);
         paint_group(tri_slots,    3, "X",  true,  180, 190, 205, 30, 34, 42, 245, 248, 255);
         paint_group(sq_slots,     3, "Y",  true,  180, 190, 205, 30, 34, 42, 245, 248, 255);
         paint_group(l3_slots,     3, "LS", true,  155, 165, 180, 28, 32, 38, 240, 244, 250);
@@ -558,6 +581,8 @@ struct PromptState {
     std::mutex mu;
     uint64_t tracked_addr = 0;
     int applied_style = -1;
+    bool applied_swap = false;
+    std::vector<uint8_t> orig_ps_atlas;
     std::array<std::vector<uint8_t>, STYLE_COUNT> variants;
     int diag_logged = 0;
 };
@@ -569,6 +594,7 @@ PromptState& state() {
 
 std::atomic<bool> g_has_tracked{false};
 std::atomic<int>  g_last_style{-1};
+std::atomic<bool> g_last_swap{false};
 
 } // namespace
 
@@ -582,7 +608,7 @@ void OnTextureRefresh(uint32_t width, uint32_t height, uint32_t pixel_format,
     PromptState& st = state();
     std::scoped_lock lock{st.mu};
 
-    if (st.tracked_addr == guest_address && !st.variants[STYLE_PLAYSTATION].empty()) {
+    if (st.tracked_addr == guest_address && !st.orig_ps_atlas.empty()) {
         return;
     }
 
@@ -608,26 +634,31 @@ void OnTextureRefresh(uint32_t width, uint32_t height, uint32_t pixel_format,
 
     // Capture authentic unmodified PlayStation atlas and invalidate stale style variants
     for (int i = 0; i < STYLE_COUNT; ++i) st.variants[i].clear();
-    st.variants[STYLE_PLAYSTATION].resize(kAtlasBytes);
-    std::memcpy(st.variants[STYLE_PLAYSTATION].data(), mem, kAtlasBytes);
+    st.orig_ps_atlas.resize(kAtlasBytes);
+    std::memcpy(st.orig_ps_atlas.data(), mem, kAtlasBytes);
     st.tracked_addr = guest_address;
     st.applied_style = STYLE_PLAYSTATION;
+    st.applied_swap = false;
 
     std::fprintf(stderr, "[Prompts] Tracked exFont0100 button atlas at 0x%llx (512x1280 BGRA8)\n",
                  static_cast<unsigned long long>(guest_address));
 
     const int desired = std::clamp(runtime_pad_active_prompt_style(), 0, STYLE_COUNT - 1);
-    if (desired != STYLE_PLAYSTATION) {
-        st.variants[desired] = build_styled_atlas(st.variants[STYLE_PLAYSTATION], desired);
+    const bool want_swap = ps4rtgpu_swap_confirm() != 0;
+    if (desired != STYLE_PLAYSTATION || want_swap) {
+        st.variants[desired] = build_styled_atlas(st.orig_ps_atlas, desired, want_swap);
         if (runtime_memory_write_backing(uintptr_t(guest_address), st.variants[desired].data(), kAtlasBytes)) {
             st.applied_style = desired;
-            std::fprintf(stderr, "[Prompts] Switched in-game button prompts -> %s\n", style_name(desired));
+            st.applied_swap = want_swap;
+            std::fprintf(stderr, "[Prompts] Switched in-game button prompts -> %s (swap=%d)\n",
+                         style_name(desired), int(want_swap));
         } else {
             std::fprintf(stderr, "[Prompts] WARNING: runtime_memory_write_backing failed on initial apply\n");
         }
     }
 
     g_last_style.store(st.applied_style, std::memory_order_release);
+    g_last_swap.store(st.applied_swap, std::memory_order_release);
     g_has_tracked.store(true, std::memory_order_release);
 }
 
@@ -636,28 +667,37 @@ void ApplyIfNeeded(VideoCore::TextureCache& tc) {
         return;
     }
     const int desired = std::clamp(runtime_pad_active_prompt_style(), 0, STYLE_COUNT - 1);
-    if (desired == g_last_style.load(std::memory_order_relaxed)) {
+    const bool want_swap = ps4rtgpu_swap_confirm() != 0;
+    if (desired == g_last_style.load(std::memory_order_relaxed) &&
+        want_swap == g_last_swap.load(std::memory_order_relaxed)) {
         return;
     }
 
     PromptState& st = state();
     std::scoped_lock lock{st.mu};
-    if (!st.tracked_addr || st.variants[STYLE_PLAYSTATION].empty()) {
+    if (!st.tracked_addr || st.orig_ps_atlas.empty()) {
         return;
     }
-    if (desired == st.applied_style) {
+    if (want_swap != st.applied_swap) {
+        for (int i = 0; i < STYLE_COUNT; ++i) st.variants[i].clear();
+    }
+    if (desired == st.applied_style && want_swap == st.applied_swap) {
         g_last_style.store(desired, std::memory_order_release);
+        g_last_swap.store(want_swap, std::memory_order_release);
         return;
     }
 
     if (st.variants[desired].empty()) {
-        st.variants[desired] = build_styled_atlas(st.variants[STYLE_PLAYSTATION], desired);
+        st.variants[desired] = build_styled_atlas(st.orig_ps_atlas, desired, want_swap);
     }
     if (runtime_memory_write_backing(uintptr_t(st.tracked_addr), st.variants[desired].data(), kAtlasBytes)) {
         tc.NoteBackingWrite(::VAddr(st.tracked_addr), kAtlasBytes);
         st.applied_style = desired;
+        st.applied_swap = want_swap;
         g_last_style.store(desired, std::memory_order_release);
-        std::fprintf(stderr, "[Prompts] Switched in-game button prompts -> %s\n", style_name(desired));
+        g_last_swap.store(want_swap, std::memory_order_release);
+        std::fprintf(stderr, "[Prompts] Switched in-game button prompts -> %s (swap=%d)\n",
+                     style_name(desired), int(want_swap));
     }
 }
 

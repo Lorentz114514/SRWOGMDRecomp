@@ -43,6 +43,10 @@ int ps4rtgpu_choice_poll(void);
 int ps4rtgpu_overlay_captures_input(void);
 /* Controller vibration strength set in the menu, 0 (off) to 100 (the game's own). */
 int ps4rtgpu_vibration_percent(void);
+/* Master audio volume multiplier set in the menu/launcher, 0 (mute) to 200 (2x boost). */
+int ps4rtgpu_master_volume_percent(void);
+/* 1 when gamepad Confirm/Cancel (Circle <-> Cross) should be swapped. */
+int ps4rtgpu_swap_confirm(void);
 /* Flushes an active gameplay performance capture to its CSV and JSON reports. Safe when idle. */
 void ps4rtgpu_performance_finish(void);
 /* Closes the game the way the menu's Exit to desktop does (settings saved, window-close path,

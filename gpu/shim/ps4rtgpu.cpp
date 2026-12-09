@@ -394,6 +394,14 @@ extern "C" int ps4rtgpu_vibration_percent(void) {
     return Ps4RtSettings::Get().vibration.load(std::memory_order_relaxed);
 }
 
+extern "C" int ps4rtgpu_master_volume_percent(void) {
+    return Ps4RtSettings::Get().master_volume.load(std::memory_order_relaxed);
+}
+
+extern "C" int ps4rtgpu_swap_confirm(void) {
+    return Ps4RtSettings::Get().swap_confirm.load(std::memory_order_relaxed) ? 1 : 0;
+}
+
 extern "C" void ps4rtgpu_leader_input(std::uint32_t buttons,int captured) {
     Ps4RtLeader::Input(buttons,captured!=0);
 }

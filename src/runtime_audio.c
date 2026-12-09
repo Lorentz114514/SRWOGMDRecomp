@@ -81,6 +81,12 @@ static int port_range(int type, int *first, int *last) {
    was far too quiet on stereo outputs. Folds SDL-ordered FL FR C LFE BL BR SL SR frames to
    stereo in place: fronts at full level, center and surrounds at -3 dB, LFE dropped, clamped.
    Returns the stereo byte count. */
+static inline float soft_limit(float x) {
+    if (!isfinite(x)) return 0.0f;
+    if (x > 0.90f) return 0.90f + 0.10f * tanhf((x - 0.90f) * 10.0f);
+    if (x < -0.90f) return -0.90f + 0.10f * tanhf((x + 0.90f) * 10.0f);
+    return x;
+}
 static size_t downmix_stereo(unsigned char *buf, size_t frames, int is_float) {
     const float k=0.70710678f;
     for (size_t f=0;f<frames;++f) {
@@ -93,7 +99,7 @@ static size_t downmix_stereo(unsigned char *buf, size_t frames, int is_float) {
         }
         lr[0]=s[0]+k*(s[2]+s[4]+s[6]); lr[1]=s[1]+k*(s[2]+s[5]+s[7]);
         for (int c=0;c<2;++c) {
-            float v=!isfinite(lr[c]) ? 0.0f : lr[c]<-1.0f ? -1.0f : lr[c]>1.0f ? 1.0f : lr[c];
+            float v=soft_limit(lr[c]);
             if (is_float) memcpy(buf+(f*2+(size_t)c)*4,&v,4);
             else { int16_t o=(int16_t)(v*32767.0f); memcpy(buf+(f*2+(size_t)c)*2,&o,2); }
         }
@@ -181,20 +187,22 @@ static int32_t output_port(int32_t handle, const void *data, int pace) {
     const uint32_t speed=ps4rtgpu_speed();
     if(speed>1)period/=speed;
     if (data) {
-        /* Apply per-channel volume and map PS4 8ch (L R C LFE SL SR BL BR) to SDL 7.1 order. */
+        /* Apply per-channel volume, master volume boost, and map PS4 8ch to SDL 7.1 order. */
         unsigned char converted[2048*8*4];
         static const int remap[8]={0,1,2,3,6,7,4,5};
+        int mv_pct = ps4rtgpu_master_volume_percent();
+        if (mv_pct < 0) mv_pct = 0;
+        else if (mv_pct > 200) mv_pct = 200;
+        const float master_gain = (float)mv_pct / 100.0f;
         for (size_t f=0;f<(size_t)p->frames;++f) for (int c=0;c<p->channels;++c) {
             int target=p->channels==8 && !p->std_layout ? remap[c] : c;
             size_t from=f*(size_t)p->channels+(size_t)c, to=f*(size_t)p->channels+(size_t)target;
-            float gain=(float)p->volume[c]/VOLUME_0DB;
+            float gain=((float)p->volume[c]/VOLUME_0DB) * master_gain;
             if (p->is_float) {
                 float v; memcpy(&v,(const char *)data+from*4,4);
                 v=isfinite(v) ? v*gain : 0.0f;
                 if (!p->downmix) {
-                    if (!isfinite(v)) v=0.0f;
-                    else if (v>1.0f) v=1.0f;
-                    else if (v<-1.0f) v=-1.0f;
+                    v=soft_limit(v);
                 }
                 memcpy(converted+to*4,&v,4);
             } else {

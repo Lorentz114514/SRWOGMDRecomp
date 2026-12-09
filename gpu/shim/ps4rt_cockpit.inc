@@ -273,6 +273,15 @@ void CockpitImage() {
     }
     ImGui::Spacing();
     if(!manual&&pending_scene_preset!=s.scene_preset_applied)ImGui::TextWrapped("%s",Tr(L"The preset is applied when this menu closes.",L"Le preset s’applique à la fermeture de ce menu."));
+    if(std::getenv("SRWOGMD_DATA_DIR") && !manual) {
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.80f, 0.35f, 1.0f));
+        ImGui::TextWrapped("%s", (MenuLanguage()==L"简体中文" || MenuLanguage()==L"繁體中文")
+            ? "提示：FSR / DLSS 时域超分仅适用于特定 3D 运动矢量管线，在《机战 OG 月之民》中不会激活；建议使用「关闭」并调整渲染分辨率、各向异性过滤、FXAA 与锐化（关闭菜单后自动保存）。"
+            : (MenuLanguage()==L"한국어")
+            ? "참고: FSR / DLSS 업스케일링은 본 게임 엔진에서 활성화되지 않습니다. '비활성화' 상태에서 렌더링 해상도, 이방성 필터링, FXAA 및 선명도 옵션을 사용하세요."
+            : "Note: Temporal upscaling (FSR / DLSS) is inactive in SRW OG MD. Leave Upscaling Disabled and use Render Resolution, Anisotropic Filtering, FXAA, and Sharpening instead.");
+        ImGui::PopStyleColor();
+    }
     if(s.anisotropy!=s.startup_anisotropy)ImGui::TextWrapped("%s",Tr(L"Anisotropic filtering change saved for the next game launch.",L"Le changement de filtrage anisotrope est enregistré pour le prochain lancement."));
 }
 
@@ -556,8 +565,15 @@ void CockpitSmoothness() {
 }
 
 void CockpitController() {
+    auto& s = Ps4RtSettings::Get();
+    const bool is_zh = (MenuLanguage()==L"简体中文" || MenuLanguage()==L"繁體中文");
+    const bool is_ko = (MenuLanguage()==L"한국어");
     if(BeginRows("##pad-live")) {
-        SliderRow(Tr(L"Vibration strength",L"Intensité des vibrations"),Ps4RtSettings::Get().vibration,0,100,"%d%%",nullptr);
+        SliderRow(Tr(L"Vibration strength",L"Intensité des vibrations"),s.vibration,0,100,"%d%%",nullptr);
+        SliderRow(is_zh ? "全局主音量（增益）" : is_ko ? "마스터 볼륨 (증폭)" : "Master volume (boost)",
+                  s.master_volume, 0, 200, "%d%%", nullptr);
+        CockpitSwitch(is_zh ? "对调手柄确认/取消键 (○ ↔ ×)" : is_ko ? "패드 결정/취소 버튼 교체 (○ ↔ ×)" : "Swap gamepad Confirm / Cancel (○ ↔ ×)",
+                      s.swap_confirm);
         ImGui::EndTable();
     }
     ImGui::Spacing();

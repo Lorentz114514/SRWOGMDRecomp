@@ -83,6 +83,10 @@ struct Values {
     std::atomic<int> frames_queued{2};
     /// Controller vibration strength in percent; 0 turns it off (runtime_pad.c). Live.
     std::atomic<int> vibration{100};
+    /// Master audio volume in percent (0..200, default 100). Live.
+    std::atomic<int> master_volume{100};
+    /// Swap gamepad Confirm / Cancel (Circle <-> Cross). Live.
+    std::atomic<bool> swap_confirm{false};
     // Verified native positional follow tuning; 0 retains the game's filter.
     std::atomic<int> camera_follow{0};
     // Preferred exploration character; -1 leaves native control unchanged.

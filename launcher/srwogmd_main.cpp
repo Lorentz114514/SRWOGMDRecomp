@@ -664,25 +664,101 @@ int run_game(const fs::path& data_dir, bool check_imports, bool cpu_only) {
         else orbis_lang = 10;
     }
 
+    const bool native_cross_confirm = (title_id == "CUSA04711");
     const std::string confirm_btn = cfg["Input/ConfirmButton"].empty() ? "circle" : cfg["Input/ConfirmButton"];
     const int enter_assign = (confirm_btn == "cross") ? 1 : 0; // 0 = Circle (Asia), 1 = Cross (West)
+    const bool want_swap_confirm = ((enter_assign == 1) != native_cross_confirm);
 
-    // Sync RecompLauncher Display settings into {data}/cache/ps4rt_gpu.ini so ps4rtgpu NEVER writes to {install}
+    // Non-destructively merge RecompLauncher settings into {data}/cache/ps4rt_gpu.ini so in-game
+    // Insert/F1 overlay settings (anisotropy, FXAA, sharpening, resolution, etc.) are NEVER wiped.
     const fs::path gpu_ini = data_dir / L"cache" / L"ps4rt_gpu.ini";
     const std::string res_str = cfg["Display/Resolution"].empty() ? "1920x1080" : cfg["Display/Resolution"];
     const std::string fps_str = cfg["Display/TargetFPS"].empty() ? "60" : cfg["Display/TargetFPS"];
     const int fps_num = (fps_str == "Unlimited" || fps_str == "0") ? 0 : std::atoi(fps_str.c_str());
     const bool vsync_on = (cfg["Display/VSync"] != "false" && cfg["Display/VSync"] != "0");
     const bool async_shaders = (cfg["Display/AsyncShaders"] == "true" || cfg["Display/AsyncShaders"] == "1");
+    int master_vol = cfg["Audio/MasterVolume"].empty() ? 100 : std::atoi(cfg["Audio/MasterVolume"].c_str());
+    if (master_vol < 0) master_vol = 0;
+    if (master_vol > 200) master_vol = 200;
     {
-        std::ostringstream gini;
-        gini << "display_mode=" << (fullscreen ? "borderless" : "windowed") << "\n"
-             << "output_res=" << res_str << "\n"
-             << "render_resolution=" << res_str << "\n"
-             << "vsync=" << (vsync_on ? 1 : 0) << "\n"
-             << "fps_limit=" << fps_num << "\n"
-             << "async_shaders=" << (async_shaders ? 1 : 0) << "\n";
-        write_file_atomic(gpu_ini, gini.str());
+        std::error_code ec;
+        const bool has_settings_ini = fs::exists(ini_path, ec);
+        const bool has_gpu_ini = fs::exists(gpu_ini, ec);
+        bool launcher_newer = !has_gpu_ini;
+        if (has_settings_ini && has_gpu_ini) {
+            auto t_ini = fs::last_write_time(ini_path, ec);
+            auto t_gpu = fs::last_write_time(gpu_ini, ec);
+            if (!ec && t_ini > t_gpu) launcher_newer = true;
+        }
+
+        // Preserve all existing key=value lines from ps4rt_gpu.ini
+        std::vector<std::pair<std::string, std::string>> gpu_entries;
+        std::unordered_map<std::string, size_t> gpu_index;
+        auto set_gpu_key = [&](const std::string& k, const std::string& v) {
+            auto it = gpu_index.find(k);
+            if (it != gpu_index.end()) {
+                gpu_entries[it->second].second = v;
+            } else {
+                gpu_index[k] = gpu_entries.size();
+                gpu_entries.emplace_back(k, v);
+            }
+        };
+        if (has_gpu_ini) {
+            std::ifstream gf(gpu_ini, std::ios::binary);
+            std::string line;
+            while (std::getline(gf, line)) {
+                while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) line.pop_back();
+                if (line.empty() || line[0] == '#') continue;
+                auto eq = line.find('=');
+                if (eq == std::string::npos) continue;
+                set_gpu_key(line.substr(0, eq), line.substr(eq + 1));
+            }
+        }
+
+        bool modified = !has_gpu_ini;
+        if (!has_gpu_ini || (has_settings_ini && launcher_newer)) {
+            if (!has_gpu_ini || cfg.find("Display/Fullscreen") != cfg.end() || rl_mode == L"bigpicture") {
+                set_gpu_key("display_mode", fullscreen ? "borderless" : "windowed");
+            }
+            if (!has_gpu_ini || cfg.find("Display/Resolution") != cfg.end()) {
+                set_gpu_key("output_res", res_str);
+                set_gpu_key("render_resolution", res_str);
+            }
+            if (!has_gpu_ini || cfg.find("Display/VSync") != cfg.end()) {
+                set_gpu_key("vsync", vsync_on ? "1" : "0");
+            }
+            if (!has_gpu_ini || cfg.find("Display/TargetFPS") != cfg.end()) {
+                set_gpu_key("fps_limit", std::to_string(fps_num));
+            }
+            if (!has_gpu_ini || cfg.find("Display/AsyncShaders") != cfg.end()) {
+                set_gpu_key("async_shaders", async_shaders ? "1" : "0");
+            }
+            if (!has_gpu_ini || cfg.find("Audio/MasterVolume") != cfg.end()) {
+                set_gpu_key("master_volume", std::to_string(master_vol));
+            }
+            if (!has_gpu_ini || cfg.find("Input/ConfirmButton") != cfg.end()) {
+                set_gpu_key("swap_confirm", want_swap_confirm ? "1" : "0");
+            }
+            modified = true;
+        } else {
+            // Seed newly added v1.2.3 keys into older ps4rt_gpu.ini files without overwriting user tweaks
+            if (gpu_index.find("master_volume") == gpu_index.end()) {
+                set_gpu_key("master_volume", std::to_string(master_vol));
+                modified = true;
+            }
+            if (gpu_index.find("swap_confirm") == gpu_index.end()) {
+                set_gpu_key("swap_confirm", want_swap_confirm ? "1" : "0");
+                modified = true;
+            }
+        }
+
+        if (modified) {
+            std::ostringstream gini;
+            for (const auto& [k, v] : gpu_entries) {
+                gini << k << "=" << v << "\n";
+            }
+            write_file_atomic(gpu_ini, gini.str());
+        }
     }
 
     // Strict {data} isolation for ps4rtgpu, saves, cache, logs
@@ -691,6 +767,7 @@ int run_game(const fs::path& data_dir, bool check_imports, bool cpu_only) {
     set_env_utf8(L"PS4RT_GPU_USER_DIR", wide_to_utf8((data_dir / L"cache").wstring()));
     set_env_utf8(L"PS4RT_LANGUAGE", std::to_string(orbis_lang));
     set_env_utf8(L"SRWOGMD_ENTER_BUTTON", std::to_string(enter_assign));
+    set_env_utf8(L"SRWOGMD_NATIVE_CROSS", native_cross_confirm ? "1" : "0");
     set_env_utf8(L"SRWOGMD_DATA_DIR", wide_to_utf8(data_dir.wstring()));
     set_env_utf8(L"SRWOGMD_GUIDE_TSV", wide_to_utf8((fs::path(exe_dir) / L"srwogmd_guide.tsv").wstring()));
     set_env_utf8(L"SRWOGMD_SETTINGS_INI", wide_to_utf8(ini_path.wstring()));
