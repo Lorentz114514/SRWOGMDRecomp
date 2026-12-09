@@ -346,10 +346,14 @@ static int64_t do_read(int fd,void *buffer,uint64_t size) {
     int h=(fd>=0 && fd<3) ? fd : (f ? f->host : -1);
     if (h<0) return -EBADF;
     int64_t pos=(f && f->patch_toc_mask) ? host_lseek(h,0,SEEK_CUR) : 0;
+    /* Invalidate the full exact [buffer, buffer+size) range in GPU Buffer/Texture caches
+     * before AND after kernel read so small textures packed mid-page are never missed. */
+    runtime_memory_gpu_invalidate((uintptr_t)buffer,size);
     touch_for_write(buffer,size);
     ssize_t n=host_read(h,buffer,size);
     if (n<0) {  return -errno; }
     if (f && f->patch_toc_mask) apply_patch_toc_mask(f,buffer,pos,n);
+    if (n>0) runtime_memory_gpu_invalidate((uintptr_t)buffer,(uint64_t)n);
     __atomic_add_fetch(&reads,1,__ATOMIC_RELAXED); __atomic_add_fetch(&bytes_read,(uint64_t)n,__ATOMIC_RELAXED);
     return n;
 }
@@ -357,10 +361,12 @@ static int64_t do_pread(int fd,void *buffer,uint64_t size,int64_t offset) {
     File *f=get(fd);
     int h=(fd>=0 && fd<3) ? fd : (f ? f->host : -1);
     if (h<0) return -EBADF;
+    runtime_memory_gpu_invalidate((uintptr_t)buffer,size);
     touch_for_write(buffer,size);
     ssize_t n=pread(h,buffer,size,offset);
     if (n<0) {  return -errno; }
     if (f && f->patch_toc_mask) apply_patch_toc_mask(f,buffer,offset,n);
+    if (n>0) runtime_memory_gpu_invalidate((uintptr_t)buffer,(uint64_t)n);
     __atomic_add_fetch(&reads,1,__ATOMIC_RELAXED); __atomic_add_fetch(&bytes_read,(uint64_t)n,__ATOMIC_RELAXED);
     return n;
 }

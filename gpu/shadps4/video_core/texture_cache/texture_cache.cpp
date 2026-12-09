@@ -433,7 +433,8 @@ void TextureCache::MarkAsMaybeDirty(ImageId image_id, Image& image) {
     // Keep the baseline from RefreshImage. A partially untracked head or tail
     // may already contain CPU writes when the remaining watchers are removed.
     // If no baseline exists yet, RefreshImage must conservatively upload it.
-    image.flags |= ImageFlagBits::MaybeCpuDirty;
+    std::atomic_ref<u32>(reinterpret_cast<u32&>(image.flags))
+        .fetch_or(static_cast<u32>(ImageFlagBits::MaybeCpuDirty), std::memory_order_release);
     UntrackImage(image_id);
 }
 
@@ -539,7 +540,8 @@ void TextureCache::InvalidateMemory(VAddr addr, size_t size) {
             // Modified region overlaps image, so the image was definitely accessed by this fault.
             // Untrack the image, so that the range is unprotected and the guest can write freely.
             InvalidateAlias(image);
-            image.flags |= ImageFlagBits::CpuDirty;
+            std::atomic_ref<u32>(reinterpret_cast<u32&>(image.flags))
+                .fetch_or(static_cast<u32>(ImageFlagBits::CpuDirty), std::memory_order_release);
             UntrackImage(image_id);
         } else if (pages_end < image_end) {
             // Remove only this shared page. UntrackImageHead also schedules
@@ -1324,6 +1326,10 @@ void TextureCache::RefreshImage(Image& image) {
             return;
         }
         image.hash = hash;
+    } else {
+        // Clear any stale hash baseline when uploading via CpuDirty/GpuDirty so a
+        // later MaybeCpuDirty check can never falsely match old pre-reuse contents.
+        image.hash = 0;
     }
 
     const auto& title_info=image.info;
@@ -1559,11 +1565,11 @@ void TextureCache::UntrackImageHead(ImageId image_id) {
         // Check its hash later.
         MarkAsMaybeDirty(image_id, image);
     } else if (False(image.flags & ImageFlagBits::GpuModified) &&
-               image.info.guest_size <= 2 * TRACKER_BYTES_PER_PAGE) {
+               image.info.guest_size <= 64 * TRACKER_BYTES_PER_PAGE) {
         // Later writes to the unprotected head need not touch another watched
-        // page. Keep checking small CPU images, including multi-page palettes.
-        // GPU-owned images retain their tracked-range preservation behavior.
-        image.flags |= ImageFlagBits::MaybeCpuDirty;
+        // page. Keep checking CPU-owned textures up to 256 KiB (e.g. battle VFX sheets).
+        std::atomic_ref<u32>(reinterpret_cast<u32&>(image.flags))
+            .fetch_or(static_cast<u32>(ImageFlagBits::MaybeCpuDirty), std::memory_order_release);
     }
     tracker.UpdatePageWatchers<false>(image_begin, size);
 }
@@ -1584,9 +1590,10 @@ void TextureCache::UntrackImageTail(ImageId image_id) {
         // Check its hash later.
         MarkAsMaybeDirty(image_id, image);
     } else if (False(image.flags & ImageFlagBits::GpuModified) &&
-               image.info.guest_size <= 2 * TRACKER_BYTES_PER_PAGE) {
-        // As with the head, a later write can stay entirely on this page.
-        image.flags |= ImageFlagBits::MaybeCpuDirty;
+               image.info.guest_size <= 64 * TRACKER_BYTES_PER_PAGE) {
+        // As with the head, a later write can stay entirely on this unprotected tail page.
+        std::atomic_ref<u32>(reinterpret_cast<u32&>(image.flags))
+            .fetch_or(static_cast<u32>(ImageFlagBits::MaybeCpuDirty), std::memory_order_release);
     }
     tracker.UpdatePageWatchers<false>(addr, size);
 }

@@ -771,10 +771,16 @@ void runtime_memory_set_gpu_hooks(GpuRange map, GpuRange unmap, GpuRange invalid
     static pthread_t watcher;
     if (toggles && !watcher) pthread_create(&watcher,NULL,toggle_watcher,(void *)toggles);
     write_lock();
-    hook_map=map; hook_unmap=unmap; hook_invalidate=invalidate;
+    hook_map=map; hook_unmap=unmap;
+    __atomic_store_n(&hook_invalidate,invalidate,__ATOMIC_RELEASE);
     for (size_t i=0;i<vma_count;++i) if (vmas[i].kind!=KIND_RESERVED) queue_hook(HOOK_MAP,vmas[i].start,vmas[i].end-vmas[i].start);
     write_unlock();
     flush_hooks();
+}
+void runtime_memory_gpu_invalidate(uintptr_t address, uint64_t size) {
+    if (!size) return;
+    GpuRange inv=__atomic_load_n(&hook_invalidate,__ATOMIC_ACQUIRE);
+    if (inv) inv(address,size);
 }
 /* Writes through the backing view; 0 when part of the range has no backing. */
 int runtime_memory_write_backing(uintptr_t address, const void *data, uint64_t size) {
