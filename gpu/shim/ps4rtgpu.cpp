@@ -402,6 +402,10 @@ extern "C" int ps4rtgpu_swap_confirm(void) {
     return Ps4RtSettings::Get().swap_confirm.load(std::memory_order_relaxed) ? 1 : 0;
 }
 
+extern "C" int ps4rtgpu_confirm_is_south(void) {
+    return Ps4RtOverlay::ConfirmIsSouth() ? 1 : 0;
+}
+
 extern "C" void ps4rtgpu_leader_input(std::uint32_t buttons,int captured) {
     Ps4RtLeader::Input(buttons,captured!=0);
 }
@@ -433,6 +437,44 @@ extern "C" int ps4rtgpu_choice_begin(const char* title, const char* const* items
 
 extern "C" int ps4rtgpu_choice_poll(void) {
     return Ps4RtOverlay::PollChoice();
+}
+
+extern "C" int ps4rtgpu_save_dialog_begin(int disp_type, const char* game_title,
+                                          const Ps4RtSaveDialogItem* items, int count, int focus,
+                                          Ps4RtSaveDeleteCallback delete_cb, void* delete_user) {
+    if (!g_window || count <= 0 || !items) return 0;
+    std::vector<Ps4RtOverlay::SaveDialogEntry> entries;
+    entries.reserve(size_t(count));
+    for (int i = 0; i < count; ++i) {
+        Ps4RtOverlay::SaveDialogEntry e;
+        if (items[i].dir_name) e.dir_name = items[i].dir_name;
+        if (items[i].title) e.title = items[i].title;
+        if (items[i].subtitle) e.subtitle = items[i].subtitle;
+        if (items[i].detail) e.detail = items[i].detail;
+        if (items[i].timestamp) e.timestamp = items[i].timestamp;
+        e.is_new = items[i].is_new != 0;
+        e.deletable = items[i].deletable != 0;
+        if (items[i].icon_path && items[i].icon_path[0]) {
+            if (!Ps4RtPng::LoadRgba(items[i].icon_path, e.picture)) {
+                LOG_WARNING(Lib_SaveDataDialog, "save list: no picture from {}", items[i].icon_path);
+            }
+        }
+        entries.push_back(std::move(e));
+    }
+    Ps4RtOverlay::BeginSaveDialog(disp_type, game_title ? game_title : "",
+                                  std::move(entries), focus, delete_cb, delete_user);
+    return 1;
+}
+
+extern "C" int ps4rtgpu_save_dialog_poll(char* out_dir, uint64_t out_size) {
+    std::string chosen;
+    const int state = Ps4RtOverlay::PollSaveDialog(chosen);
+    if (state == 1 && out_dir && out_size > 0) {
+        const size_t n = std::min<size_t>(chosen.size(), size_t(out_size) - 1);
+        std::memcpy(out_dir, chosen.data(), n);
+        out_dir[n] = '\0';
+    }
+    return state;
 }
 
 extern "C" int ps4rtgpu_text_input_poll(char* out, uint64_t size) {

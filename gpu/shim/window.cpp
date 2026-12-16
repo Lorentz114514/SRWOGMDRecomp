@@ -243,12 +243,16 @@ bool WindowSDL::PollEvents() {
             UpdateTextTitle();
             continue;
         }
-        // The controller finishes the text dialog too: Cross (A) accepts, Circle (B) cancels.
+        // The controller finishes the text dialog too, following the unified Confirm/Cancel polarity.
         if (text_active && event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN &&
             (event.gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH ||
              event.gbutton.button == SDL_GAMEPAD_BUTTON_EAST)) {
             std::scoped_lock lock{text_mutex};
-            text_state = event.gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH ? 1 : 2;
+            const bool south_confirm = Ps4RtOverlay::ConfirmIsSouth();
+            const bool is_confirm = south_confirm
+                ? (event.gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH)
+                : (event.gbutton.button == SDL_GAMEPAD_BUTTON_EAST);
+            text_state = is_confirm ? 1 : 2;
             text_active = false;
             SDL_StopTextInput(window);
             UpdateTextTitle();

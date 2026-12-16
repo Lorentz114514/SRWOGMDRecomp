@@ -411,8 +411,8 @@ static ABI int32_t msg_status(void) {
             if (choice==0) { msg_dialog.result_code=0; dialogs[1].button=1; }
             else if (choice==1) { msg_dialog.result_code=0; dialogs[1].button=2; }
             else { msg_dialog.result_code=1; dialogs[1].button=2; }
-            printf("Runtime: MsgDialog choice finished (choice=%d -> result=%u, button=%u)\n",
-                   choice,msg_dialog.result_code,dialogs[1].button);
+            printf("Runtime: MsgDialog choice finished (choice=%d -> result=%u, button=%u, confirm_south=%d)\n",
+                   choice,msg_dialog.result_code,dialogs[1].button,ps4rtgpu_confirm_is_south());
         }
     }
     return dialog_status(1);
@@ -435,23 +435,46 @@ static ABI int32_t msg_result(unsigned char *out) {
  * first listed save. The result names the chosen save ("" = the new item). */
 #define SAVE_MODE_LIST 1
 #define SAVE_RESULT_CANCELED 1
+#define SAVE_MAX_SLOTS 128
 static struct {
     uint32_t mode, result;
     void *user_data;
-    char dirs[32][32];
+    char dirs[SAVE_MAX_SLOTS][32];
+    char chosen_dir[32];
     int dir_count, has_new, choosing;
 } save_dialog;
-static char save_labels[33][200], save_icons[33][720];
-static void save_label(char *out, size_t size, const char *dir) {
+static char save_titles[SAVE_MAX_SLOTS+1][128];
+static char save_subtitles[SAVE_MAX_SLOTS+1][128];
+static char save_details[SAVE_MAX_SLOTS+1][512];
+static char save_times[SAVE_MAX_SLOTS+1][32];
+static char save_icons[SAVE_MAX_SLOTS+1][720];
+static int save_dialog_on_delete(const char *dir_name, void *user_data) {
+    (void)user_data;
+    return runtime_savedata_delete_dir(USER_ID, dir_name);
+}
+static int64_t fill_save_entry(int idx, const char *dir) {
     unsigned char param[RUNTIME_SAVE_PARAM_SIZE];
-    if (runtime_savedata_param(USER_ID,dir,param)) { snprintf(out,size,"%s",dir); return; }
-    int64_t mtime; memcpy(&mtime,param+1288,8);
-    time_t t=(time_t)mtime; struct tm tm;
-    localtime_s(&tm,&t);
-    char when[32]; strftime(when,sizeof(when),"%Y-%m-%d %H:%M",&tm);
-    const char *title=(const char *)param, *subtitle=(const char *)param+128;
-    /* Title, subtitle and date on their own lines, beside the save's picture. */
-    snprintf(out,size,"%.60s\n%.60s%s%s",title[0] ? title : dir,subtitle,subtitle[0] ? "\n" : "",when);
+    save_titles[idx][0]=0;
+    save_subtitles[idx][0]=0;
+    save_details[idx][0]=0;
+    save_times[idx][0]=0;
+    if (runtime_savedata_param(USER_ID,dir,param)) {
+        snprintf(save_titles[idx],sizeof(save_titles[idx]),"%s",dir);
+        return 0;
+    }
+    int64_t mtime=0; memcpy(&mtime,param+1288,8);
+    if (mtime>0) {
+        time_t t=(time_t)mtime; struct tm tm;
+        localtime_s(&tm,&t);
+        strftime(save_times[idx],sizeof(save_times[idx]),"%Y/%m/%d %H:%M",&tm);
+    }
+    const char *title=(const char *)param;
+    const char *subtitle=(const char *)param+128;
+    const char *detail=(const char *)param+256;
+    snprintf(save_titles[idx],sizeof(save_titles[idx]),"%.127s",title[0] ? title : dir);
+    snprintf(save_subtitles[idx],sizeof(save_subtitles[idx]),"%.127s",subtitle);
+    snprintf(save_details[idx],sizeof(save_details[idx]),"%.511s",detail);
+    return mtime;
 }
 static ABI int32_t save_init(void) { return dialog_init(2); }
 static ABI int32_t save_open(const unsigned char *p) {
@@ -460,52 +483,97 @@ static ABI int32_t save_open(const unsigned char *p) {
     memset(&save_dialog,0,sizeof(save_dialog));
     memcpy(&save_dialog.mode,p+52,4);
     memcpy(&save_dialog.user_data,p+112,8);
+    uint32_t focus_pos=0;
+    const char *new_title_str=NULL;
     const unsigned char *items; memcpy(&items,p+72,8);
     if (items) {
-        const char *dirs; uint32_t count; const void *new_item;
-        memcpy(&dirs,items+16,8); memcpy(&count,items+24,4); memcpy(&new_item,items+32,8);
-        for (uint32_t i=0;dirs && i<count && save_dialog.dir_count<32;++i)
-            if (dirs[i*32]) memcpy(save_dialog.dirs[save_dialog.dir_count++],dirs+i*32,31);
+        const char *dirs; uint32_t count; const unsigned char *new_item;
+        memcpy(&dirs,items+16,8); memcpy(&count,items+24,4);
+        memcpy(&new_item,items+32,8); memcpy(&focus_pos,items+40,4);
+        for (uint32_t i=0;dirs && i<count && save_dialog.dir_count<SAVE_MAX_SLOTS;++i) {
+            if (dirs[i*32]) {
+                memcpy(save_dialog.dirs[save_dialog.dir_count],dirs+i*32,31);
+                save_dialog.dirs[save_dialog.dir_count][31]=0;
+                ++save_dialog.dir_count;
+            }
+        }
         save_dialog.has_new=new_item!=NULL;
+        if (new_item) memcpy(&new_title_str,new_item+0,8);
     }
     if (save_dialog.mode!=SAVE_MODE_LIST) return dialog_open_mode(2,p,52,5);
-    const char *labels[33], *icons[33]; int n=0;
-    if (save_dialog.has_new) { snprintf(save_labels[n],sizeof(save_labels[n]),"New save"); labels[n]=save_labels[n]; icons[n]=NULL; ++n; }
-    for (int i=0;i<save_dialog.dir_count;++i) {
-        save_label(save_labels[n],sizeof(save_labels[n]),save_dialog.dirs[i]); labels[n]=save_labels[n];
-        icons[n]=runtime_savedata_icon(USER_ID,save_dialog.dirs[i],save_icons[n],sizeof(save_icons[n])) ? NULL : save_icons[n];
+    uint32_t type=0; memcpy(&type,p+56,4);
+    /* PS4 OS only displays newItem in DISP_TYPE_SAVE (1), never in Load (2) or Delete (3). */
+    if (type!=1) save_dialog.has_new=0;
+    Ps4RtSaveDialogItem entries[SAVE_MAX_SLOTS+1];
+    int n=0, latest_idx=-1;
+    int64_t latest_mtime=-1;
+    if (save_dialog.has_new) {
+        snprintf(save_titles[n],sizeof(save_titles[n]),"%s",
+                 (new_title_str && *new_title_str) ? new_title_str : "");
+        save_subtitles[n][0]=0;
+        save_details[n][0]=0;
+        save_times[n][0]=0;
+        save_icons[n][0]=0;
+        entries[n].dir_name="";
+        entries[n].title=save_titles[n];
+        entries[n].subtitle="";
+        entries[n].detail="";
+        entries[n].timestamp="";
+        entries[n].icon_path=NULL;
+        entries[n].is_new=1;
+        entries[n].deletable=0;
         ++n;
     }
-    uint32_t type; memcpy(&type,p+56,4);
-    const char *title=type==1 ? "Save game" : type==2 ? "Load game" : "Delete save";
-    if (!n || !ps4rtgpu_choice_begin(title,labels,icons,n,0)) {
-        printf("Runtime: SaveDataDialog list (%s): %s\n",title,n ? "no window, cancelled" : "no saves, cancelled");
+    for (int i=0;i<save_dialog.dir_count;++i) {
+        int64_t mt=fill_save_entry(n,save_dialog.dirs[i]);
+        const char *icon=runtime_savedata_icon(USER_ID,save_dialog.dirs[i],save_icons[n],sizeof(save_icons[n])) ? NULL : save_icons[n];
+        entries[n].dir_name=save_dialog.dirs[i];
+        entries[n].title=save_titles[n];
+        entries[n].subtitle=save_subtitles[n];
+        entries[n].detail=save_details[n];
+        entries[n].timestamp=save_times[n];
+        entries[n].icon_path=icon;
+        entries[n].is_new=0;
+        entries[n].deletable=(strcmp(save_dialog.dirs[i],"SAVEDATA-OMI-SYS")!=0) ? 1 : 0;
+        if (mt>latest_mtime) { latest_mtime=mt; latest_idx=n; }
+        ++n;
+    }
+    int initial_focus=0;
+    if (focus_pos==2 && latest_idx>=0) initial_focus=latest_idx; /* DATA_LATEST */
+    else if (focus_pos==1 && n>0) initial_focus=n-1;             /* LISTTAIL */
+    const char *type_name=type==1 ? "Save game" : type==2 ? "Load game" : "Delete save";
+    if (!n || !ps4rtgpu_save_dialog_begin((int)type,NULL,entries,n,initial_focus,save_dialog_on_delete,NULL)) {
+        printf("Runtime: SaveDataDialog list (%s): %s\n",type_name,n ? "no window, cancelled" : "no saves, cancelled");
         save_dialog.result=SAVE_RESULT_CANCELED;
         dialogs[2].status=DIALOG_FINISHED; dialogs[2].button=0;
         return 0;
     }
-    printf("Runtime: SaveDataDialog list (%s): %d entries shown\n",title,n);
+    printf("Runtime: SaveDataDialog list (%s): %d entries shown (focus=%d, confirm_south=%d)\n",
+           type_name,n,initial_focus,ps4rtgpu_confirm_is_south());
     save_dialog.choosing=1;
     dialogs[2].status=DIALOG_RUNNING;
     return 0;
 }
 static ABI int32_t save_status(void) {
     if (save_dialog.choosing) {
-        int choice=ps4rtgpu_choice_poll();
-        if (choice!=-1) {
+        char chosen[32]={0};
+        int state=ps4rtgpu_save_dialog_poll(chosen,sizeof(chosen));
+        if (state!=-1) {
             save_dialog.choosing=0;
             dialogs[2].status=DIALOG_FINISHED;
-            if (choice<0) { save_dialog.result=SAVE_RESULT_CANCELED; dialogs[2].button=0; }
-            else {
-                int dir=choice-save_dialog.has_new;
-                /* The chosen save goes first; the new item has no name. */
-                if (dir>=0) memcpy(save_dialog.dirs[0],save_dialog.dirs[dir],32);
-                else save_dialog.dirs[0][0]=0;
-                save_dialog.dir_count=dir>=0 || save_dialog.dir_count ? 1 : 0;
+            if (state!=1) {
+                save_dialog.result=SAVE_RESULT_CANCELED;
+                save_dialog.chosen_dir[0]=0;
+                dialogs[2].button=0;
+            } else {
+                save_dialog.result=0;
+                snprintf(save_dialog.chosen_dir,sizeof(save_dialog.chosen_dir),"%s",chosen);
                 dialogs[2].button=1;
             }
-            printf("Runtime: SaveDataDialog list: %s%s\n",choice<0 ? "cancelled" : "chose ",
-                   choice<0 ? "" : save_dialog.dirs[0][0] ? save_dialog.dirs[0] : "new save");
+            printf("Runtime: SaveDataDialog list: %s%s (confirm_south=%d)\n",
+                   state!=1 ? "cancelled" : "chose ",
+                   state!=1 ? "" : save_dialog.chosen_dir[0] ? save_dialog.chosen_dir : "new save",
+                   ps4rtgpu_confirm_is_south());
         }
     }
     return dialog_status(2);
@@ -521,7 +589,7 @@ static ABI int32_t save_result(unsigned char *out) {
     memcpy(out+4,&save_dialog.result,4);
     char *dir; unsigned char *param;
     memcpy(&dir,out+16,8); memcpy(&param,out+24,8);
-    const char *name=save_dialog.dir_count && !save_dialog.result ? save_dialog.dirs[0] : "";
+    const char *name=!save_dialog.result ? save_dialog.chosen_dir : "";
     if (dir) { memset(dir,0,32); memcpy(dir,name,strnlen(name,31)); }
     if (param && name[0]) runtime_savedata_param(USER_ID,name,param);
     memcpy(out+32,&save_dialog.user_data,8);

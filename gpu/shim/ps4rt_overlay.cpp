@@ -60,6 +60,10 @@ extern "C" const unsigned char ps4rt_font_ttf_end[];
 
 namespace Ps4RtOverlay {
 
+void RetireChoiceTextures();
+void FinishDialog(bool accepted);
+void ExecutePendingSaveDelete();
+
 namespace {
 
 std::mutex imgui_mutex; // the ImGui context: window thread (input) and present thread
@@ -87,17 +91,34 @@ int requested_tab = -1; // switch on the next frame (L1/R1, Q/E, menu opened)
 // The game's text dialog (SetTextEntry), guarded by imgui_mutex.
 bool text_entry_active = false;
 std::string text_entry_prompt, text_entry_text;
-// The game's save list (sceSaveDataDialog): a choice made with the arrows/D-pad.
+// The game's system dialogs (sceSaveDataDialog / sceMsgDialog), guarded by imgui_mutex.
 std::atomic<bool> choice_active{false};
+bool choice_is_save_dialog = false;
+int save_disp_type = 1; // 1=Save, 2=Load, 3=Delete
+std::string save_game_title;
+std::vector<SaveDialogEntry> save_entries;
+SaveDeleteFn save_delete_cb = nullptr;
+void* save_delete_user = nullptr;
+std::string save_chosen_dir;
+bool save_delete_confirm_open = false;
+int save_delete_target = -1;
+int save_delete_focus = 0; // 0=Cancel (safe default), 1=Delete
+bool choice_scroll_to_selected = false;
+s64 choice_opened_ms = 0;
+std::unordered_map<SDL_JoystickID, std::array<int, 2>> choice_stick_dirs;
+
 std::string choice_title;
 std::vector<std::string> choice_items;
 int choice_index = 0;
-std::atomic<int> choice_result{-1}; // -1 open, -2 cancelled, else the chosen index
-// Save pictures: decoded by BeginChoice, made textures on the present thread (null = none).
+std::atomic<int> choice_result{-1}; // -1 open, -2 cancelled, else chosen index (or 1 for save dialog)
+// Save pictures: decoded by BeginChoice/BeginSaveDialog, made textures on the present thread (null = none).
 // Closed lists' textures wait in choice_retired until the backend has destroyed them.
 std::vector<Ps4RtPng::Image> choice_pictures;
 std::vector<ImTextureData*> choice_textures, choice_retired;
 std::atomic<bool> choice_retiring{false};
+
+s64 NowMs();
+bool ConfirmIsSouthImpl();
 // Optional per-game art: decoded once, uploaded through the existing ImGui Vulkan texture path.
 ImTextureData* menu_art_texture = nullptr;
 ImVec2 menu_art_size{};
@@ -812,6 +833,137 @@ void Menu() {
     }
 }
 
+// Localized 5-language UTF-8 string helper for system dialogs (TC / SC / JA / KO / EN).
+int DialogLangIndex() {
+    const auto& lang = MenuLanguage();
+    if (lang == L"繁體中文") return 0;
+    if (lang == L"简体中文") return 1;
+    if (lang == L"日本語") return 2;
+    if (lang == L"한국어") return 3;
+    return 4;
+}
+
+const char* DlgText(const wchar_t* zht, const wchar_t* zhs, const wchar_t* ja,
+                    const wchar_t* ko, const wchar_t* en) {
+    static std::unordered_map<const wchar_t*, std::string> cache;
+    const wchar_t* pick = en;
+    switch (DialogLangIndex()) {
+    case 0: pick = zht; break;
+    case 1: pick = zhs; break;
+    case 2: pick = ja; break;
+    case 3: pick = ko; break;
+    default: pick = en; break;
+    }
+    auto [it, inserted] = cache.try_emplace(pick);
+    if (inserted) {
+        const int n = WideCharToMultiByte(CP_UTF8, 0, pick, -1, nullptr, 0, nullptr, nullptr);
+        if (n > 1) {
+            it->second.resize(size_t(n - 1));
+            WideCharToMultiByte(CP_UTF8, 0, pick, -1, it->second.data(), n, nullptr, nullptr);
+        }
+    }
+    return it->second.c_str();
+}
+
+bool ConfirmIsSouthImpl() {
+    static const bool native_cross = [] {
+        const char* e = std::getenv("SRWOGMD_NATIVE_CROSS");
+        return e && e[0] == '1';
+    }();
+    const bool swap = Ps4RtSettings::Get().swap_confirm.load(std::memory_order_relaxed);
+    return native_cross != swap;
+}
+
+std::string FormatSlotBadge(const std::string& dir) {
+    if (dir.empty()) return "NEW";
+    if (dir == "SAVEDATA-OMI-SYS") return "SYSTEM";
+    constexpr const char* kScn = "SAVEDATA-OMI-SCN";
+    if (dir.rfind(kScn, 0) == 0 && dir.size() > std::strlen(kScn)) {
+        return "DATA " + dir.substr(std::strlen(kScn));
+    }
+    constexpr const char* kOmi = "SAVEDATA-OMI-";
+    if (dir.rfind(kOmi, 0) == 0 && dir.size() > std::strlen(kOmi)) {
+        return dir.substr(std::strlen(kOmi));
+    }
+    return dir;
+}
+
+// Button labels for active input device, respecting unified Confirm/Cancel polarity.
+void DialogPromptKeys(const char*& ok_key, const char*& cancel_key, const char*& del_key) {
+    const bool south_ok = ConfirmIsSouthImpl();
+    switch (runtime_pad_active_prompt_style()) {
+    case 1: // Xbox
+        ok_key = south_ok ? "A" : "B";
+        cancel_key = south_ok ? "B" : "A";
+        del_key = "Y";
+        break;
+    case 2: // Switch
+        ok_key = south_ok ? "B" : "A";
+        cancel_key = south_ok ? "A" : "B";
+        del_key = "X";
+        break;
+    case 3: // Keyboard & Mouse
+        ok_key = "Enter";
+        cancel_key = "Esc";
+        del_key = "Del";
+        break;
+    default: // PlayStation
+        ok_key = south_ok ? "\xC3\x97" : "\xE2\x97\x8B";     // × / ○
+        cancel_key = south_ok ? "\xE2\x97\x8B" : "\xC3\x97"; // ○ / ×
+        del_key = "\xE2\x96\xB3";                             // △
+        break;
+    }
+}
+
+void DrawPs4WaveBackdrop(ImDrawList* draw, const ImVec2& pos, const ImVec2& size, float opacity) {
+    const int a_top = int(238.0f * opacity);
+    const int a_bot = int(246.0f * opacity);
+    const ImVec2 end(pos.x + size.x, pos.y + size.y);
+    draw->AddRectFilledMultiColor(
+        pos, end,
+        IM_COL32(6, 24, 58, a_top),
+        IM_COL32(11, 44, 96, a_top),
+        IM_COL32(5, 18, 44, a_bot),
+        IM_COL32(9, 34, 78, a_bot));
+
+    // Subtle PS4-style flowing translucent light waves
+    const float t = float(NowMs() % 1000000) * 0.001f;
+    const float wave1 = std::sin(t * 0.45f) * 28.0f * base_scale;
+    const float wave2 = std::cos(t * 0.35f) * 22.0f * base_scale;
+    const ImVec2 p0(pos.x - size.x * 0.05f, pos.y + size.y * 0.68f + wave1);
+    const ImVec2 p1(pos.x + size.x * 0.32f, pos.y + size.y * 0.38f - wave2);
+    const ImVec2 p2(pos.x + size.x * 0.68f, pos.y + size.y * 0.82f + wave2);
+    const ImVec2 p3(pos.x + size.x * 1.05f, pos.y + size.y * 0.45f - wave1);
+    draw->AddBezierCubic(p0, p1, p2, p3, IM_COL32(72, 168, 255, int(20.0f * opacity)), 85.0f * base_scale, 36);
+    draw->AddBezierCubic(p0, p1, p2, p3, IM_COL32(130, 210, 255, int(34.0f * opacity)), 2.0f * base_scale, 36);
+
+    const ImVec2 q0(pos.x - size.x * 0.05f, pos.y + size.y * 0.30f - wave2);
+    const ImVec2 q1(pos.x + size.x * 0.36f, pos.y + size.y * 0.56f + wave1);
+    const ImVec2 q2(pos.x + size.x * 0.72f, pos.y + size.y * 0.18f - wave1);
+    const ImVec2 q3(pos.x + size.x * 1.05f, pos.y + size.y * 0.40f + wave2);
+    draw->AddBezierCubic(q0, q1, q2, q3, IM_COL32(60, 150, 245, int(16.0f * opacity)), 56.0f * base_scale, 36);
+    draw->AddBezierCubic(q0, q1, q2, q3, IM_COL32(150, 220, 255, int(26.0f * opacity)), 1.5f * base_scale, 36);
+}
+
+void DrawKeyCapHint(ImDrawList* draw, ImVec2& cursor, const char* key, const char* action) {
+    const float pad_x = 10.0f * base_scale;
+    const float pad_y = 4.0f * base_scale;
+    const float h = ImGui::GetTextLineHeight() + pad_y * 2.0f;
+    const ImVec2 ksz = ImGui::CalcTextSize(key);
+    const float kw = std::max(ksz.x + pad_x * 2.0f, h);
+    const ImVec2 kmin = cursor;
+    const ImVec2 kmax(cursor.x + kw, cursor.y + h);
+    draw->AddRectFilled(kmin, kmax, IM_COL32(18, 56, 108, 230), h * 0.5f);
+    draw->AddRect(kmin, kmax, IM_COL32(118, 206, 255, 220), h * 0.5f, 0, 1.4f * base_scale);
+    draw->AddText(ImVec2(kmin.x + (kw - ksz.x) * 0.5f, kmin.y + (h - ksz.y) * 0.5f),
+                  IM_COL32(236, 248, 255, 255), key);
+    cursor.x = kmax.x + 8.0f * base_scale;
+    const ImVec2 asz = ImGui::CalcTextSize(action);
+    draw->AddText(ImVec2(cursor.x, kmin.y + (h - asz.y) * 0.5f),
+                  IM_COL32(210, 232, 250, 245), action);
+    cursor.x += asz.x + 24.0f * base_scale;
+}
+
 // The game's text dialog: what is typed, and how to finish (keyboard or controller).
 void TextEntryBox() {
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
@@ -820,74 +972,653 @@ void TextEntryBox() {
                             ImGuiCond_Always, ImVec2(0.5f, 0.5f));
     ImGui::SetNextWindowSizeConstraints(ImVec2(viewport->WorkSize.x * 0.32f, 0.0f),
                                         ImVec2(viewport->WorkSize.x * 0.8f, FLT_MAX));
-    ImGui::SetNextWindowBgAlpha(0.92f);
+    ImGui::SetNextWindowBgAlpha(0.94f);
     ImGui::Begin("##text_entry", nullptr,
                  ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
                      ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav |
                      ImGuiWindowFlags_NoFocusOnAppearing);
-    ImGui::TextColored(ImVec4(0.85f, 0.72f, 0.45f, 1.0f), "%s", text_entry_prompt.c_str());
+    ImGui::TextColored(ImVec4(0.52f, 0.86f, 1.0f, 1.0f), "%s", text_entry_prompt.c_str());
     ImGui::Separator();
     ImGui::SetWindowFontScale(1.4f);
     ImGui::Text("%s_", text_entry_text.c_str());
     ImGui::SetWindowFontScale(1.0f);
     ImGui::Separator();
     ImGui::TextDisabled("Keyboard: type, Backspace to erase, Enter = OK, Esc = cancel");
-    const char* pad_line = PadText("Controller: Cross (A) = OK, Circle (B) = cancel", "Controller: A = OK, B = cancel", "Controller: B = OK, A = cancel", "");
-    if (pad_line && *pad_line) ImGui::TextDisabled("%s", pad_line);
+    const char *ok_k = "", *cancel_k = "", *del_k = "";
+    DialogPromptKeys(ok_k, cancel_k, del_k);
+    if (runtime_pad_active_prompt_style() != 3) {
+        ImGui::TextDisabled("Controller: %s = OK, %s = cancel", ok_k, cancel_k);
+    }
     ImGui::End();
 }
 
-void ChoiceBox() {
+void DrawMsgChoiceBox() {
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
-    ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + viewport->WorkSize.x * 0.5f,
-                                   viewport->WorkPos.y + viewport->WorkSize.y * 0.5f),
+    const ImVec2 vp_pos = viewport->Pos;
+    const ImVec2 vp_size = viewport->Size;
+
+    // Subtle dark-blue dim overlay
+    ImDrawList* bg = ImGui::GetBackgroundDrawList();
+    bg->AddRectFilled(vp_pos, ImVec2(vp_pos.x + vp_size.x, vp_pos.y + vp_size.y),
+                      IM_COL32(3, 12, 28, 178));
+
+    const float modal_w = std::clamp(vp_size.x * 0.46f, 440.0f * base_scale, 680.0f * base_scale);
+    ImGui::SetNextWindowPos(ImVec2(vp_pos.x + vp_size.x * 0.5f, vp_pos.y + vp_size.y * 0.5f),
                             ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSizeConstraints(ImVec2(viewport->WorkSize.x * 0.36f, 0.0f),
-                                        ImVec2(viewport->WorkSize.x * 0.8f, viewport->WorkSize.y * 0.8f));
-    ImGui::SetNextWindowBgAlpha(0.94f);
-    ImGui::Begin("##choice", nullptr,
-                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
-                     ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav |
-                     ImGuiWindowFlags_NoFocusOnAppearing);
-    ImGui::TextColored(ImVec4(0.85f, 0.72f, 0.45f, 1.0f), "%s", choice_title.c_str());
-    ImGui::Separator();
-    // Save pictures are 228x128; rows without one keep the text aligned when others have one.
-    const bool pictures = std::any_of(choice_textures.begin(), choice_textures.end(),
-                                      [](ImTextureData* tex) { return tex != nullptr; });
-    const ImVec2 picture_size(228.0f * base_scale, 128.0f * base_scale);
-    for (int i = 0; i < int(choice_items.size()); ++i) {
-        const bool selected = i == choice_index;
-        ImGui::BeginGroup();
-        ImTextureData* tex = i < int(choice_textures.size()) ? choice_textures[i] : nullptr;
-        if (tex) {
-            ImGui::Image(tex->GetTexRef(), picture_size);
-        } else if (pictures) {
-            ImGui::Dummy(picture_size);
-        }
-        if (pictures) {
-            ImGui::SameLine();
-        }
-        if (selected) {
-            ImGui::TextColored(ImVec4(1.0f, 0.9f, 0.55f, 1.0f), "> %s", choice_items[i].c_str());
-        } else {
-            ImGui::Text("  %s", choice_items[i].c_str());
-        }
-        ImGui::EndGroup();
-        if (selected) {
-            if (pictures) {
-                const ImVec2 min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax();
-                const float pad = 3.0f * base_scale;
-                ImGui::GetWindowDrawList()->AddRect(ImVec2(min.x - pad, min.y - pad),
-                                                    ImVec2(max.x + pad, max.y + pad),
-                                                    IM_COL32(255, 230, 140, 255), 0.0f, 0,
-                                                    2.0f * base_scale);
+    ImGui::SetNextWindowSize(ImVec2(modal_w, 0.0f), ImGuiCond_Always);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(28.0f * base_scale, 24.0f * base_scale));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 10.0f * base_scale);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.5f * base_scale);
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.045f, 0.115f, 0.235f, 0.96f));
+    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.38f, 0.78f, 1.0f, 0.85f));
+
+    bool trigger_accept = false;
+    bool trigger_cancel = false;
+    if (ImGui::Begin("##ps4_msg_dialog", nullptr,
+                     ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+                         ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoNav |
+                         ImGuiWindowFlags_NoSavedSettings)) {
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const ImVec2 wpos = ImGui::GetWindowPos();
+        const ImVec2 wsz = ImGui::GetWindowSize();
+        // Top glowing PS4 accent bar
+        dl->AddRectFilledMultiColor(
+            ImVec2(wpos.x + 1.0f, wpos.y + 1.0f),
+            ImVec2(wpos.x + wsz.x - 1.0f, wpos.y + 4.0f * base_scale),
+            IM_COL32(50, 155, 255, 220), IM_COL32(130, 220, 255, 255),
+            IM_COL32(130, 220, 255, 255), IM_COL32(50, 155, 255, 220));
+
+        ImGui::Spacing();
+        ImGui::SetWindowFontScale(1.12f);
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.95f, 0.98f, 1.0f, 1.0f));
+        ImGui::TextWrapped("%s", choice_title.c_str());
+        ImGui::PopStyleColor();
+        ImGui::SetWindowFontScale(1.0f);
+
+        ImGui::Dummy(ImVec2(0.0f, 14.0f * base_scale));
+        const int count = int(choice_items.size());
+        if (count > 0) {
+            const float avail_w = ImGui::GetContentRegionAvail().x;
+            const float gap = 16.0f * base_scale;
+            const float btn_h = 46.0f * base_scale;
+            if (count <= 3) {
+                const float btn_w = (avail_w - gap * float(count - 1)) / float(count);
+                for (int i = 0; i < count; ++i) {
+                    if (i > 0) ImGui::SameLine(0.0f, gap);
+                    const bool sel = (i == choice_index);
+                    ImGui::PushID(i);
+                    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 7.0f * base_scale);
+                    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, sel ? 2.0f * base_scale : 1.0f * base_scale);
+                    ImGui::PushStyleColor(ImGuiCol_Button,
+                                          sel ? ImVec4(0.14f, 0.44f, 0.76f, 0.98f) : ImVec4(0.07f, 0.19f, 0.35f, 0.90f));
+                    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.20f, 0.54f, 0.86f, 1.0f));
+                    ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.24f, 0.62f, 0.94f, 1.0f));
+                    ImGui::PushStyleColor(ImGuiCol_Border,
+                                          sel ? ImVec4(0.62f, 0.92f, 1.0f, 1.0f) : ImVec4(0.28f, 0.54f, 0.78f, 0.55f));
+                    if (ImGui::Button(choice_items[i].c_str(), ImVec2(btn_w, btn_h))) {
+                        choice_index = i;
+                        menu_sounds.Play(Ps4RtMenuSounds::Cue::Confirm);
+                        trigger_accept = true;
+                    }
+                    if (ImGui::IsItemHovered() && choice_index != i) {
+                        choice_index = i;
+                    }
+                    ImGui::PopStyleColor(4);
+                    ImGui::PopStyleVar(2);
+                    ImGui::PopID();
+                }
+            } else {
+                for (int i = 0; i < count; ++i) {
+                    const bool sel = (i == choice_index);
+                    ImGui::PushID(i);
+                    ImGui::PushStyleColor(ImGuiCol_Button,
+                                          sel ? ImVec4(0.14f, 0.44f, 0.76f, 0.98f) : ImVec4(0.07f, 0.19f, 0.35f, 0.90f));
+                    if (ImGui::Button(choice_items[i].c_str(), ImVec2(avail_w, btn_h))) {
+                        choice_index = i;
+                        menu_sounds.Play(Ps4RtMenuSounds::Cue::Confirm);
+                        trigger_accept = true;
+                    }
+                    if (ImGui::IsItemHovered()) choice_index = i;
+                    ImGui::PopStyleColor();
+                    ImGui::PopID();
+                }
             }
-            ImGui::SetScrollHereY();
         }
+
+        ImGui::Dummy(ImVec2(0.0f, 10.0f * base_scale));
+        ImGui::Separator();
+        ImGui::Dummy(ImVec2(0.0f, 4.0f * base_scale));
+        const char *ok_k = "", *cancel_k = "", *del_k = "";
+        DialogPromptKeys(ok_k, cancel_k, del_k);
+        ImVec2 cur = ImGui::GetCursorScreenPos();
+        const float hint_h = ImGui::GetTextLineHeight() + 8.0f * base_scale;
+        DrawKeyCapHint(dl, cur, ok_k, DlgText(L"確定", L"确定", L"決定", L"확인", L"Confirm"));
+        DrawKeyCapHint(dl, cur, cancel_k, DlgText(L"取消", L"取消", L"キャンセル", L"취소", L"Cancel"));
+        ImGui::Dummy(ImVec2(1.0f, hint_h));
     }
-    ImGui::Separator();
-    ImGui::TextDisabled("%s", PadText("Up/Down or D-pad: choose   Enter or Cross (A): OK   Esc or Circle (B): cancel", "Up/Down or D-pad: choose   Enter or A: OK   Esc or B: cancel", "Up/Down or D-pad: choose   Enter or B: OK   Esc or A: cancel", "Up/Down or W/S: choose   Enter/Space: OK   Esc/Backspace: cancel"));
     ImGui::End();
+    ImGui::PopStyleColor(2);
+    ImGui::PopStyleVar(3);
+
+    if (trigger_accept) FinishDialog(true);
+    else if (trigger_cancel) FinishDialog(false);
+}
+
+void DrawSaveDialogBox() {
+    const ImGuiViewport* viewport = ImGui::GetMainViewport();
+    const ImVec2 vp_pos = viewport->Pos;
+    const ImVec2 vp_size = viewport->Size;
+
+    // 1. Fullscreen PS4-style blue gradient backdrop
+    ImDrawList* bg = ImGui::GetBackgroundDrawList();
+    DrawPs4WaveBackdrop(bg, vp_pos, vp_size, 1.0f);
+
+    // Deferred UI actions (never mutate save_entries while iterating)
+    bool trigger_accept = false;
+    bool trigger_cancel = false;
+    int request_open_delete = -1;
+    bool trigger_exec_delete = false;
+    bool trigger_close_delete = false;
+
+    const float header_h = 96.0f * base_scale;
+    const float footer_h = 72.0f * base_scale;
+    const float content_w = std::min(vp_size.x * 0.80f, 1200.0f * base_scale);
+    const float side_pad = (vp_size.x - content_w) * 0.5f;
+
+    // 2. Main fullscreen transparent container window
+    ImGui::SetNextWindowPos(vp_pos, ImGuiCond_Always);
+    ImGui::SetNextWindowSize(vp_size, ImGuiCond_Always);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+
+    if (ImGui::Begin("##ps4_save_dialog", nullptr,
+                     ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                         ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoScrollbar |
+                         ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoNav |
+                         ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus)) {
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+
+        // --- Header Bar ---
+        dl->AddRectFilled(vp_pos, ImVec2(vp_pos.x + vp_size.x, vp_pos.y + header_h),
+                          IM_COL32(5, 18, 42, 165));
+        dl->AddLine(ImVec2(vp_pos.x + side_pad, vp_pos.y + header_h - 1.0f),
+                    ImVec2(vp_pos.x + vp_size.x - side_pad, vp_pos.y + header_h - 1.0f),
+                    IM_COL32(95, 190, 255, 115), 1.5f * base_scale);
+        // Vertical glowing PS4 accent strip
+        dl->AddRectFilled(ImVec2(vp_pos.x + side_pad, vp_pos.y + 22.0f * base_scale),
+                          ImVec2(vp_pos.x + side_pad + 5.0f * base_scale, vp_pos.y + header_h - 22.0f * base_scale),
+                          IM_COL32(92, 210, 255, 255), 2.5f * base_scale);
+
+        const char* mode_title =
+            save_disp_type == 1
+                ? DlgText(L"儲存資料", L"保存数据", L"セーブデータ", L"저장 데이터", L"Save Data")
+            : save_disp_type == 2
+                ? DlgText(L"載入資料", L"载入数据", L"ロードデータ", L"불러오기", L"Load Data")
+                : DlgText(L"刪除儲存資料", L"删除存档数据", L"セーブデータ削除", L"저장 데이터 삭제", L"Delete Save Data");
+
+        ImGui::SetCursorScreenPos(ImVec2(vp_pos.x + side_pad + 18.0f * base_scale, vp_pos.y + 15.0f * base_scale));
+        ImGui::SetWindowFontScale(1.55f);
+        ImGui::TextColored(ImVec4(0.95f, 0.99f, 1.0f, 1.0f), "%s", mode_title);
+        ImGui::SetWindowFontScale(1.0f);
+
+        const std::string& gtitle = !save_game_title.empty()
+            ? save_game_title
+            : std::string(Common::ElfInfo::Instance().Title().empty()
+                              ? "Super Robot Wars OG: The Moon Dwellers"
+                              : Common::ElfInfo::Instance().Title());
+        ImGui::SetCursorScreenPos(ImVec2(vp_pos.x + side_pad + 18.0f * base_scale, vp_pos.y + 58.0f * base_scale));
+        ImGui::TextColored(ImVec4(0.62f, 0.82f, 0.96f, 0.92f), "%s", gtitle.c_str());
+
+        // Right-side save counter pill
+        int existing_saves = 0;
+        for (const auto& e : save_entries) {
+            if (!e.is_new) ++existing_saves;
+        }
+        char count_buf[96]{};
+        std::snprintf(count_buf, sizeof(count_buf), "%d %s", existing_saves,
+                      DlgText(L"份存檔", L"份存档", L"件のセーブ", L"개 저장 파일",
+                              existing_saves == 1 ? L"Save File" : L"Save Files"));
+        const ImVec2 csz = ImGui::CalcTextSize(count_buf);
+        const float pill_w = csz.x + 26.0f * base_scale;
+        const float pill_h = csz.y + 12.0f * base_scale;
+        const ImVec2 pill_min(vp_pos.x + vp_size.x - side_pad - pill_w,
+                              vp_pos.y + (header_h - pill_h) * 0.5f);
+        const ImVec2 pill_max(pill_min.x + pill_w, pill_min.y + pill_h);
+        dl->AddRectFilled(pill_min, pill_max, IM_COL32(16, 52, 98, 210), pill_h * 0.5f);
+        dl->AddRect(pill_min, pill_max, IM_COL32(95, 190, 255, 140), pill_h * 0.5f, 0, 1.2f * base_scale);
+        dl->AddText(ImVec2(pill_min.x + 13.0f * base_scale, pill_min.y + 6.0f * base_scale),
+                    IM_COL32(212, 238, 255, 255), count_buf);
+
+        // --- Scrollable Save Card List ---
+        const float list_top = vp_pos.y + header_h + 18.0f * base_scale;
+        const float list_h = std::max(120.0f * base_scale, vp_size.y - header_h - footer_h - 36.0f * base_scale);
+        ImGui::SetCursorScreenPos(ImVec2(vp_pos.x + side_pad, list_top));
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+        ImGui::PushStyleColor(ImGuiCol_ScrollbarBg, ImVec4(0.03f, 0.10f, 0.22f, 0.55f));
+        ImGui::PushStyleColor(ImGuiCol_ScrollbarGrab, ImVec4(0.24f, 0.62f, 0.92f, 0.72f));
+        ImGui::PushStyleColor(ImGuiCol_ScrollbarGrabHovered, ImVec4(0.38f, 0.78f, 1.0f, 0.92f));
+        ImGui::PushStyleColor(ImGuiCol_ScrollbarGrabActive, ImVec4(0.54f, 0.88f, 1.0f, 1.0f));
+
+        if (ImGui::BeginChild("##ps4_save_scroll", ImVec2(content_w, list_h), ImGuiChildFlags_None,
+                              ImGuiWindowFlags_None)) {
+            ImDrawList* cdl = ImGui::GetWindowDrawList();
+            if (save_entries.empty()) {
+                const char* empty_msg = DlgText(
+                    L"目前沒有任何儲存資料。",
+                    L"当前没有任何存档数据。",
+                    L"セーブデータがありません。",
+                    L"저장된 데이터가 없습니다.",
+                    L"No saved data found.");
+                const ImVec2 esz = ImGui::CalcTextSize(empty_msg);
+                ImGui::SetCursorPos(ImVec2((content_w - esz.x) * 0.5f, list_h * 0.42f));
+                ImGui::TextColored(ImVec4(0.68f, 0.82f, 0.95f, 0.9f), "%s", empty_msg);
+            } else {
+                const float inset_x = 4.0f * base_scale;
+                const float card_h = 120.0f * base_scale;
+                const float card_gap = 11.0f * base_scale;
+                const float avail_w = ImGui::GetContentRegionAvail().x - inset_x * 2.0f - 4.0f * base_scale;
+                const float thumb_w = 164.0f * base_scale;
+                const float thumb_h = 92.0f * base_scale;
+                const float pad = 12.0f * base_scale;
+                const float del_btn_w = 84.0f * base_scale;
+                const float del_btn_h = 30.0f * base_scale;
+                const float pulse = 0.5f + 0.5f * std::sin(float(NowMs() % 100000) * 0.0055f);
+
+                ImGui::Dummy(ImVec2(0.0f, 3.0f * base_scale));
+                for (int i = 0; i < int(save_entries.size()); ++i) {
+                    const auto& e = save_entries[i];
+                    const bool selected = (i == choice_index);
+                    const ImVec2 row_origin = ImGui::GetCursorScreenPos();
+                    const ImVec2 card_min(row_origin.x + inset_x, row_origin.y);
+                    const ImVec2 card_max(card_min.x + avail_w, card_min.y + card_h);
+
+                    ImGui::PushID(i);
+
+                    // Reserve delete button zone on right so card click never collides with Delete click
+                    const bool can_del = e.deletable && !e.is_new && save_delete_cb != nullptr && !save_delete_confirm_open;
+                    const float main_hit_w = can_del ? (avail_w - del_btn_w - pad * 1.6f) : avail_w;
+
+                    ImGui::SetCursorScreenPos(card_min);
+                    if (!save_delete_confirm_open) {
+                        ImGui::InvisibleButton("##card", ImVec2(main_hit_w, card_h));
+                    } else {
+                        ImGui::Dummy(ImVec2(main_hit_w, card_h));
+                    }
+                    const bool card_hovered = !save_delete_confirm_open && ImGui::IsItemHovered();
+                    const bool card_clicked = !save_delete_confirm_open && ImGui::IsItemClicked(ImGuiMouseButton_Left);
+                    const bool card_dbl = card_hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
+
+                    if (card_dbl) {
+                        choice_index = i;
+                        menu_sounds.Play(Ps4RtMenuSounds::Cue::Confirm);
+                        trigger_accept = true;
+                    } else if (card_clicked) {
+                        if (choice_index != i) {
+                            choice_index = i;
+                            menu_sounds.Play(Ps4RtMenuSounds::Cue::Navigate);
+                        }
+                    }
+
+                    // Card background & PS4 glowing selection frame
+                    const ImU32 bg_col = selected
+                        ? IM_COL32(22, 76, 146, 224)
+                        : (card_hovered ? IM_COL32(16, 52, 102, 204) : IM_COL32(10, 32, 66, 186));
+                    cdl->AddRectFilled(card_min, card_max, bg_col, 8.0f * base_scale);
+
+                    if (selected) {
+                        const int glow_a = int(175.0f + 75.0f * pulse);
+                        cdl->AddRectFilled(
+                            ImVec2(card_min.x, card_min.y + 4.0f * base_scale),
+                            ImVec2(card_min.x + 5.0f * base_scale, card_max.y - 4.0f * base_scale),
+                            IM_COL32(115, 228, 255, 255), 3.0f * base_scale);
+                        cdl->AddRect(ImVec2(card_min.x - 1.5f * base_scale, card_min.y - 1.5f * base_scale),
+                                     ImVec2(card_max.x + 1.5f * base_scale, card_max.y + 1.5f * base_scale),
+                                     IM_COL32(110, 215, 255, glow_a), 9.0f * base_scale, 0, 2.5f * base_scale);
+                    } else {
+                        cdl->AddRect(card_min, card_max,
+                                     card_hovered ? IM_COL32(82, 168, 235, 175) : IM_COL32(55, 118, 178, 95),
+                                     8.0f * base_scale, 0, 1.0f * base_scale);
+                    }
+
+                    // Left 16:9 Thumbnail / New Save vector icon
+                    const ImVec2 th_min(card_min.x + pad + 4.0f * base_scale,
+                                        card_min.y + (card_h - thumb_h) * 0.5f);
+                    const ImVec2 th_max(th_min.x + thumb_w, th_min.y + thumb_h);
+                    ImTextureData* tex = i < int(choice_textures.size()) ? choice_textures[i] : nullptr;
+                    if (tex) {
+                        cdl->AddImage(tex->GetTexRef(), th_min, th_max);
+                        cdl->AddRect(th_min, th_max,
+                                     selected ? IM_COL32(160, 232, 255, 220) : IM_COL32(85, 150, 210, 130),
+                                     2.0f * base_scale, 0, 1.2f * base_scale);
+                    } else if (e.is_new) {
+                        cdl->AddRectFilled(th_min, th_max, IM_COL32(12, 42, 84, 215), 5.0f * base_scale);
+                        cdl->AddRect(th_min, th_max,
+                                     selected ? IM_COL32(128, 225, 255, 235) : IM_COL32(88, 168, 230, 150),
+                                     5.0f * base_scale, 0, 1.6f * base_scale);
+                        const ImVec2 mid((th_min.x + th_max.x) * 0.5f, (th_min.y + th_max.y) * 0.5f);
+                        const float arm = 18.0f * base_scale;
+                        const float thick = 3.2f * base_scale;
+                        const ImU32 plus_col = selected ? IM_COL32(165, 240, 255, 255) : IM_COL32(110, 195, 245, 220);
+                        cdl->AddLine(ImVec2(mid.x - arm, mid.y), ImVec2(mid.x + arm, mid.y), plus_col, thick);
+                        cdl->AddLine(ImVec2(mid.x, mid.y - arm), ImVec2(mid.x, mid.y + arm), plus_col, thick);
+                    } else {
+                        cdl->AddRectFilled(th_min, th_max, IM_COL32(10, 30, 62, 200), 4.0f * base_scale);
+                        cdl->AddRect(th_min, th_max, IM_COL32(65, 128, 185, 120), 4.0f * base_scale, 0, 1.0f * base_scale);
+                    }
+
+                    // Right metadata: slot badge + timestamp
+                    const float right_zone_w = 190.0f * base_scale;
+                    const float text_x = th_max.x + 18.0f * base_scale;
+                    const float text_max_x = card_max.x - right_zone_w - pad;
+                    const std::string badge = FormatSlotBadge(e.dir_name);
+                    const ImVec2 bsz = ImGui::CalcTextSize(badge.c_str());
+                    const float bw = bsz.x + 16.0f * base_scale;
+                    const float bh = bsz.y + 5.0f * base_scale;
+                    const ImVec2 bmin(card_max.x - pad - bw, card_min.y + 10.0f * base_scale);
+                    const ImVec2 bmax(bmin.x + bw, bmin.y + bh);
+                    cdl->AddRectFilled(bmin, bmax,
+                                       e.is_new ? IM_COL32(24, 112, 168, 220) : IM_COL32(16, 48, 92, 210),
+                                       4.0f * base_scale);
+                    cdl->AddText(ImVec2(bmin.x + 8.0f * base_scale, bmin.y + 2.5f * base_scale),
+                                 IM_COL32(196, 234, 255, 245), badge.c_str());
+
+                    if (!e.timestamp.empty()) {
+                        const ImVec2 tsz = ImGui::CalcTextSize(e.timestamp.c_str());
+                        cdl->AddText(ImVec2(card_max.x - pad - tsz.x, bmax.y + 6.0f * base_scale),
+                                     IM_COL32(174, 208, 236, 235), e.timestamp.c_str());
+                    }
+
+                    // Middle text hierarchy (clipped safely to text_max_x)
+                    cdl->PushClipRect(ImVec2(text_x, card_min.y + 6.0f * base_scale),
+                                      ImVec2(std::max(text_x + 40.0f, text_max_x), card_max.y - 6.0f * base_scale), true);
+                    const char* primary_title = e.is_new
+                        ? (e.title.empty()
+                               ? DlgText(L"建立新的儲存資料", L"创建新的存档数据", L"新しいセーブデータを作成",
+                                         L"새 저장 데이터 만들기", L"Create New Save Data")
+                               : e.title.c_str())
+                        : (e.title.empty() ? e.dir_name.c_str() : e.title.c_str());
+                    const float title_font_sz = ImGui::GetFontSize() * 1.10f;
+                    cdl->AddText(ImGui::GetFont(), title_font_sz,
+                                 ImVec2(text_x, card_min.y + 12.0f * base_scale),
+                                 selected ? IM_COL32(255, 255, 255, 255) : IM_COL32(232, 244, 255, 245),
+                                 primary_title);
+
+                    const char* sub_str = e.is_new
+                        ? DlgText(L"儲存到新的空白槽位", L"保存到新的空白槽位", L"空きスロットに新しく保存します",
+                                  L"새 슬롯에 저장 데이터를 생성합니다", L"Save progress to a new empty slot")
+                        : e.subtitle.c_str();
+                    if (sub_str && *sub_str) {
+                        cdl->AddText(ImGui::GetFont(), ImGui::GetFontSize() * 0.96f,
+                                     ImVec2(text_x, card_min.y + 42.0f * base_scale),
+                                     selected ? IM_COL32(158, 226, 255, 255) : IM_COL32(138, 198, 242, 235),
+                                     sub_str);
+                    }
+
+                    if (!e.is_new && !e.detail.empty()) {
+                        // Flatten newlines to clean separator so detail fits nicely inside the card
+                        std::string detail_flat = e.detail;
+                        for (char& ch : detail_flat) {
+                            if (ch == '\r' || ch == '\n') ch = ' ';
+                        }
+                        cdl->AddText(ImGui::GetFont(), ImGui::GetFontSize() * 0.86f,
+                                     ImVec2(text_x, card_min.y + 70.0f * base_scale),
+                                     IM_COL32(175, 202, 224, 215),
+                                     detail_flat.c_str(), nullptr,
+                                     std::max(80.0f, text_max_x - text_x));
+                    }
+                    cdl->PopClipRect();
+
+                    // Per-card Delete button (bottom-right of deletable cards)
+                    if (e.deletable && !e.is_new && save_delete_cb != nullptr) {
+                        ImGui::SetCursorScreenPos(ImVec2(card_max.x - pad - del_btn_w,
+                                                         card_max.y - pad - del_btn_h));
+                        ImGui::BeginDisabled(save_delete_confirm_open);
+                        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 5.0f * base_scale);
+                        ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f * base_scale);
+                        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.32f, 0.10f, 0.14f, 0.78f));
+                        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.66f, 0.18f, 0.22f, 0.98f));
+                        ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.78f, 0.22f, 0.26f, 1.0f));
+                        ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.86f, 0.36f, 0.40f, 0.78f));
+                        if (ImGui::Button(DlgText(L"刪除", L"删除", L"削除", L"삭제", L"Delete"),
+                                          ImVec2(del_btn_w, del_btn_h))) {
+                            choice_index = i;
+                            request_open_delete = i;
+                            menu_sounds.Play(Ps4RtMenuSounds::Cue::Navigate);
+                        }
+                        ImGui::PopStyleColor(4);
+                        ImGui::PopStyleVar(2);
+                        ImGui::EndDisabled();
+                    }
+
+                    if (selected && choice_scroll_to_selected) {
+                        ImGui::SetScrollHereY(0.45f);
+                        choice_scroll_to_selected = false;
+                    }
+
+                    // Advance cursor cleanly below card
+                    ImGui::SetCursorScreenPos(ImVec2(row_origin.x, card_max.y + card_gap));
+                    ImGui::Dummy(ImVec2(0.0f, 0.0f));
+                    ImGui::PopID();
+                }
+            }
+        }
+        ImGui::EndChild();
+        ImGui::PopStyleColor(5);
+
+        // --- Footer Action & Prompt Bar ---
+        const float foot_y = vp_pos.y + vp_size.y - footer_h;
+        dl->AddRectFilled(ImVec2(vp_pos.x, foot_y), ImVec2(vp_pos.x + vp_size.x, vp_pos.y + vp_size.y),
+                          IM_COL32(4, 15, 36, 195));
+        dl->AddLine(ImVec2(vp_pos.x + side_pad, foot_y),
+                    ImVec2(vp_pos.x + vp_size.x - side_pad, foot_y),
+                    IM_COL32(95, 190, 255, 110), 1.2f * base_scale);
+
+        const bool has_sel = !save_entries.empty() && choice_index >= 0 && choice_index < int(save_entries.size());
+        const bool sel_deletable = has_sel && save_entries[choice_index].deletable &&
+                                   !save_entries[choice_index].is_new && save_delete_cb != nullptr;
+
+        const char *ok_k = "", *cancel_k = "", *del_k = "";
+        DialogPromptKeys(ok_k, cancel_k, del_k);
+        const float hint_h = ImGui::GetTextLineHeight() + 8.0f * base_scale;
+        ImVec2 hcur(vp_pos.x + side_pad, foot_y + (footer_h - hint_h) * 0.5f);
+        DrawKeyCapHint(dl, hcur, ok_k,
+                       save_disp_type == 1 ? DlgText(L"儲存", L"保存", L"セーブ", L"저장", L"Save")
+                       : save_disp_type == 2 ? DlgText(L"載入", L"载入", L"ロード", L"불러오기", L"Load")
+                                             : DlgText(L"確定", L"确定", L"決定", L"확인", L"Confirm"));
+        DrawKeyCapHint(dl, hcur, cancel_k, DlgText(L"返回", L"返回", L"戻る", L"취소", L"Back"));
+        if (sel_deletable) {
+            DrawKeyCapHint(dl, hcur, del_k, DlgText(L"刪除存檔", L"删除存档", L"削除", L"삭제", L"Delete"));
+        }
+
+        // Clickable action buttons on the right of the footer bar
+        const float fbtn_h = 38.0f * base_scale;
+        const float fbtn_w = 116.0f * base_scale;
+        const float fbtn_gap = 10.0f * base_scale;
+        const float fbtn_y = foot_y + (footer_h - fbtn_h) * 0.5f;
+        float rx = vp_pos.x + vp_size.x - side_pad;
+
+        ImGui::BeginDisabled(save_delete_confirm_open);
+        // Cancel button
+        rx -= fbtn_w;
+        ImGui::SetCursorScreenPos(ImVec2(rx, fbtn_y));
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 6.0f * base_scale);
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.09f, 0.20f, 0.36f, 0.92f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.16f, 0.32f, 0.52f, 1.0f));
+        if (ImGui::Button(DlgText(L"取消", L"取消", L"キャンセル", L"취소", L"Cancel"), ImVec2(fbtn_w, fbtn_h))) {
+            menu_sounds.Play(Ps4RtMenuSounds::Cue::Cancel);
+            trigger_cancel = true;
+        }
+        ImGui::PopStyleColor(2);
+
+        // Delete button (selected slot)
+        if (save_delete_cb != nullptr) {
+            rx -= (fbtn_w + fbtn_gap);
+            ImGui::SetCursorScreenPos(ImVec2(rx, fbtn_y));
+            ImGui::BeginDisabled(!sel_deletable);
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.36f, 0.11f, 0.15f, 0.90f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.66f, 0.18f, 0.22f, 1.0f));
+            if (ImGui::Button(DlgText(L"刪除存檔", L"删除存档", L"削除", L"삭제", L"Delete"), ImVec2(fbtn_w, fbtn_h))) {
+                request_open_delete = choice_index;
+                menu_sounds.Play(Ps4RtMenuSounds::Cue::Navigate);
+            }
+            ImGui::PopStyleColor(2);
+            ImGui::EndDisabled();
+        }
+
+        // Primary Confirm / Save / Load button
+        rx -= (fbtn_w + fbtn_gap);
+        ImGui::SetCursorScreenPos(ImVec2(rx, fbtn_y));
+        ImGui::BeginDisabled(!has_sel);
+        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.12f, 0.44f, 0.78f, 0.96f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.20f, 0.56f, 0.90f, 1.0f));
+        const char* primary_lbl = save_disp_type == 1
+            ? DlgText(L"確認儲存", L"确认保存", L"保存する", L"저장", L"Save")
+            : save_disp_type == 2
+                ? DlgText(L"確認載入", L"确认载入", L"ロードする", L"불러오기", L"Load")
+                : DlgText(L"確定", L"确定", L"決定", L"확인", L"Confirm");
+        if (ImGui::Button(primary_lbl, ImVec2(fbtn_w, fbtn_h))) {
+            menu_sounds.Play(Ps4RtMenuSounds::Cue::Confirm);
+            trigger_accept = true;
+        }
+        ImGui::PopStyleColor(2);
+        ImGui::EndDisabled();
+        ImGui::PopStyleVar();
+        ImGui::EndDisabled();
+    }
+    ImGui::End();
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar(2);
+
+    // 3. Delete Confirmation Modal Overlay (scrim behind modal, modal crisp on top)
+    if (save_delete_confirm_open && save_delete_target >= 0 && save_delete_target < int(save_entries.size())) {
+        const auto& target = save_entries[save_delete_target];
+        ImGui::SetNextWindowPos(vp_pos, ImGuiCond_Always);
+        ImGui::SetNextWindowSize(vp_size, ImGuiCond_Always);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.01f, 0.03f, 0.08f, 0.68f));
+        ImGui::Begin("##ps4_delete_scrim", nullptr,
+                     ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                         ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoInputs |
+                         ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoSavedSettings |
+                         ImGuiWindowFlags_NoFocusOnAppearing);
+        ImGui::End();
+        ImGui::PopStyleColor();
+        ImGui::PopStyleVar();
+
+        const float mw = std::clamp(vp_size.x * 0.44f, 430.0f * base_scale, 580.0f * base_scale);
+        ImGui::SetNextWindowPos(ImVec2(vp_pos.x + vp_size.x * 0.5f, vp_pos.y + vp_size.y * 0.5f),
+                                ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+        ImGui::SetNextWindowSize(ImVec2(mw, 0.0f), ImGuiCond_Always);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(26.0f * base_scale, 22.0f * base_scale));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 10.0f * base_scale);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.8f * base_scale);
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.055f, 0.11f, 0.21f, 0.98f));
+        ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.92f, 0.36f, 0.38f, 0.90f));
+
+        if (ImGui::Begin("##ps4_delete_confirm", nullptr,
+                         ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+                             ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoNav |
+                             ImGuiWindowFlags_NoSavedSettings)) {
+            ImDrawList* mdl = ImGui::GetWindowDrawList();
+            const ImVec2 wpos = ImGui::GetWindowPos();
+            const ImVec2 wsz = ImGui::GetWindowSize();
+            mdl->AddRectFilled(ImVec2(wpos.x + 1.0f, wpos.y + 1.0f),
+                               ImVec2(wpos.x + wsz.x - 1.0f, wpos.y + 4.0f * base_scale),
+                               IM_COL32(235, 86, 92, 245));
+
+            ImGui::SetWindowFontScale(1.18f);
+            ImGui::TextColored(ImVec4(1.0f, 0.72f, 0.72f, 1.0f), "%s",
+                               DlgText(L"確認刪除此儲存資料？", L"确认删除此存档数据？",
+                                       L"このセーブデータを削除しますか？",
+                                       L"이 저장 데이터를 삭제하시겠습니까?",
+                                       L"Delete this saved data?"));
+            ImGui::SetWindowFontScale(1.0f);
+            ImGui::Spacing();
+            ImGui::TextColored(ImVec4(0.95f, 0.98f, 1.0f, 1.0f), "%s",
+                               target.title.empty() ? target.dir_name.c_str() : target.title.c_str());
+            if (!target.subtitle.empty()) {
+                ImGui::TextColored(ImVec4(0.62f, 0.85f, 0.98f, 1.0f), "%s", target.subtitle.c_str());
+            }
+            if (!target.timestamp.empty()) {
+                ImGui::TextDisabled("%s  (%s)", target.timestamp.c_str(), target.dir_name.c_str());
+            } else {
+                ImGui::TextDisabled("%s", target.dir_name.c_str());
+            }
+            ImGui::Spacing();
+            ImGui::TextColored(ImVec4(0.96f, 0.76f, 0.52f, 1.0f), "%s",
+                               DlgText(L"此操作無法復原，刪除後將永久移除該槽位檔案。",
+                                       L"此操作无法撤销，删除后将永久移除该槽位文件。",
+                                       L"削除したデータは元に戻せません。",
+                                       L"삭제된 데이터는 복구할 수 없습니다.",
+                                       L"This action cannot be undone."));
+
+            ImGui::Dummy(ImVec2(0.0f, 12.0f * base_scale));
+            const float avail = ImGui::GetContentRegionAvail().x;
+            const float gap = 14.0f * base_scale;
+            const float bw = (avail - gap) * 0.5f;
+            const float bh = 44.0f * base_scale;
+
+            // Button 0: Cancel (safe default)
+            const bool c_sel = (save_delete_focus == 0);
+            ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 7.0f * base_scale);
+            ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, c_sel ? 2.0f * base_scale : 1.0f * base_scale);
+            ImGui::PushStyleColor(ImGuiCol_Button, c_sel ? ImVec4(0.14f, 0.42f, 0.72f, 0.98f) : ImVec4(0.08f, 0.18f, 0.32f, 0.90f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.20f, 0.52f, 0.84f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_Border, c_sel ? ImVec4(0.62f, 0.92f, 1.0f, 1.0f) : ImVec4(0.30f, 0.54f, 0.76f, 0.55f));
+            if (ImGui::Button(DlgText(L"取消", L"取消", L"キャンセル", L"취소", L"Cancel"), ImVec2(bw, bh))) {
+                trigger_close_delete = true;
+            }
+            if (ImGui::IsItemHovered()) save_delete_focus = 0;
+            ImGui::PopStyleColor(3);
+            ImGui::PopStyleVar(2);
+
+            ImGui::SameLine(0.0f, gap);
+
+            // Button 1: Confirm Delete
+            const bool d_sel = (save_delete_focus == 1);
+            ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 7.0f * base_scale);
+            ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, d_sel ? 2.0f * base_scale : 1.0f * base_scale);
+            ImGui::PushStyleColor(ImGuiCol_Button, d_sel ? ImVec4(0.76f, 0.18f, 0.22f, 0.98f) : ImVec4(0.36f, 0.11f, 0.15f, 0.90f));
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.86f, 0.22f, 0.26f, 1.0f));
+            ImGui::PushStyleColor(ImGuiCol_Border, d_sel ? ImVec4(1.0f, 0.68f, 0.68f, 1.0f) : ImVec4(0.75f, 0.30f, 0.34f, 0.55f));
+            if (ImGui::Button(DlgText(L"永久刪除", L"永久删除", L"削除する", L"삭제", L"Delete"), ImVec2(bw, bh))) {
+                trigger_exec_delete = true;
+            }
+            if (ImGui::IsItemHovered()) save_delete_focus = 1;
+            ImGui::PopStyleColor(3);
+            ImGui::PopStyleVar(2);
+        }
+        ImGui::End();
+        ImGui::PopStyleColor(2);
+        ImGui::PopStyleVar(3);
+    }
+
+    // Apply deferred actions safely outside ImGui iteration
+    if (trigger_close_delete) {
+        menu_sounds.Play(Ps4RtMenuSounds::Cue::Cancel);
+        save_delete_confirm_open = false;
+        save_delete_target = -1;
+        save_delete_focus = 0;
+    } else if (trigger_exec_delete) {
+        ExecutePendingSaveDelete();
+    } else if (request_open_delete >= 0 && request_open_delete < int(save_entries.size())) {
+        save_delete_target = request_open_delete;
+        save_delete_focus = 0;
+        save_delete_confirm_open = true;
+    } else if (trigger_accept) {
+        FinishDialog(true);
+    } else if (trigger_cancel) {
+        FinishDialog(false);
+    }
+}
+
+void ChoiceBox() {
+    if (choice_is_save_dialog) {
+        DrawSaveDialogBox();
+    } else {
+        DrawMsgChoiceBox();
+    }
 }
 
 void LoadingScreen() {
@@ -1190,8 +1921,8 @@ void Init(const Vulkan::Instance& instance, vk::Format format, u32 image_count) 
     info.Device = instance.GetDevice();
     info.QueueFamily = instance.GetGraphicsQueueFamilyIndex();
     info.Queue = instance.GetGraphicsQueue();
-    // Font atlas plus the save list pictures (up to 33, and a closed list's until freed).
-    info.DescriptorPoolSize = 128;
+    // Font atlas plus up to 128 save list pictures and retired textures waiting for destruction.
+    info.DescriptorPoolSize = 512;
     info.MinImageCount = std::max(image_count, 2u);
     info.ImageCount = std::max(image_count, 2u);
     info.UseDynamicRendering = true;
@@ -1307,18 +2038,18 @@ void UpdateTextInput(SDL_Window* window) {
 
 void UpdateCursor(SDL_Window* window) {
     static Ps4RtWindow::MenuCursor cursor;
-    const bool open=menu_open.load();
-    cursor.Update(window,open);
-    if(!open) return;
+    const bool open = menu_open.load() || choice_active.load();
+    cursor.Update(window, open);
+    if (!open) return;
     std::scoped_lock lock{imgui_mutex};
-    if(!initialized) return;
-    ImGui::GetIO().MouseDrawCursor=false;
-    const auto properties=SDL_GetWindowProperties(window);
-    HWND hwnd=static_cast<HWND>(SDL_GetPointerProperty(properties,SDL_PROP_WINDOW_WIN32_HWND_POINTER,nullptr));
-    POINT point{};RECT client{};
-    if(hwnd && GetCursorPos(&point) && ScreenToClient(hwnd,&point) && GetClientRect(hwnd,&client) && client.right>0 && client.bottom>0) {
-        const auto size=ImGui::GetIO().DisplaySize;
-        ImGui::GetIO().AddMousePosEvent(point.x*size.x/client.right,point.y*size.y/client.bottom);
+    if (!initialized) return;
+    ImGui::GetIO().MouseDrawCursor = false;
+    const auto properties = SDL_GetWindowProperties(window);
+    HWND hwnd = static_cast<HWND>(SDL_GetPointerProperty(properties, SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr));
+    POINT point{}; RECT client{};
+    if (hwnd && GetCursorPos(&point) && ScreenToClient(hwnd, &point) && GetClientRect(hwnd, &client) && client.right > 0 && client.bottom > 0) {
+        const auto size = ImGui::GetIO().DisplaySize;
+        ImGui::GetIO().AddMousePosEvent(point.x * size.x / client.right, point.y * size.y / client.bottom);
     }
 }
 
@@ -1333,6 +2064,80 @@ void RetireChoiceTextures() {
     choice_textures.clear();
     choice_pictures.clear();
     choice_retiring = !choice_retired.empty();
+}
+
+// imgui_mutex held.
+void FinishDialog(bool accepted) {
+    if (choice_is_save_dialog) {
+        if (accepted) {
+            if (save_entries.empty() || choice_index < 0 || choice_index >= int(save_entries.size())) {
+                menu_sounds.Play(Ps4RtMenuSounds::Cue::Cancel);
+                return;
+            }
+            const auto& chosen = save_entries[choice_index];
+            save_chosen_dir = chosen.is_new ? "" : chosen.dir_name;
+            choice_result = 1;
+        } else {
+            save_chosen_dir.clear();
+            choice_result = -2;
+        }
+        save_delete_confirm_open = false;
+        save_delete_target = -1;
+        save_delete_focus = 0;
+    } else {
+        const int count = int(choice_items.size());
+        choice_result = (accepted && count > 0) ? std::clamp(choice_index, 0, count - 1) : -2;
+    }
+    choice_active = false;
+    choice_stick_dirs.clear();
+    RetireChoiceTextures();
+    if (initialized) {
+        ImGui::GetIO().ClearInputMouse();
+        ImGui::GetIO().ClearInputKeys();
+    }
+}
+
+// imgui_mutex held.
+void ExecutePendingSaveDelete() {
+    const int idx = save_delete_target;
+    save_delete_confirm_open = false;
+    save_delete_target = -1;
+    save_delete_focus = 0;
+    if (idx < 0 || idx >= int(save_entries.size())) return;
+    const auto& entry = save_entries[idx];
+    if (!entry.deletable || entry.is_new || !save_delete_cb) return;
+    const std::string dir = entry.dir_name;
+    const int rc = save_delete_cb(dir.c_str(), save_delete_user);
+    if (rc == 0) {
+        menu_sounds.Play(Ps4RtMenuSounds::Cue::Confirm);
+        if (idx < int(choice_textures.size())) {
+            if (ImTextureData* tex = choice_textures[idx]) {
+                tex->WantDestroyNextFrame = true;
+                choice_retired.push_back(tex);
+                choice_retiring = true;
+            }
+            choice_textures.erase(choice_textures.begin() + idx);
+        }
+        if (idx < int(choice_pictures.size())) {
+            choice_pictures.erase(choice_pictures.begin() + idx);
+        }
+        save_entries.erase(save_entries.begin() + idx);
+        if (save_entries.empty()) {
+            choice_index = 0;
+        } else if (choice_index >= int(save_entries.size())) {
+            choice_index = int(save_entries.size()) - 1;
+        }
+        choice_scroll_to_selected = true;
+        ShowNotice(DlgText(L"已刪除儲存資料。", L"已删除存档数据。", L"セーブデータを削除しました。",
+                           L"저장 데이터를 삭제했습니다.", L"Saved data deleted."), 3000);
+    } else {
+        menu_sounds.Play(Ps4RtMenuSounds::Cue::Cancel);
+        ShowNotice(DlgText(L"無法刪除此儲存資料（可能正在使用中）。",
+                           L"无法删除此存档数据（可能正在使用中）。",
+                           L"セーブデータを削除できませんでした。",
+                           L"저장 데이터를 삭제할 수 없습니다.",
+                           L"Could not delete saved data."), 3500);
+    }
 }
 
 // imgui_mutex held, before NewFrame: new pictures become textures, destroyed ones are freed.
@@ -1363,31 +2168,187 @@ void UpdateChoiceTextures() {
     choice_retiring = !choice_retired.empty();
 }
 
-// The save list takes the keys and buttons that move and confirm; the rest stays with the game
-// (held neutral by CapturesInput).
+// System dialog input handler (SaveDataDialog & MsgDialog): unified Confirm/Cancel polarity,
+// keyboard/D-pad/left-stick navigation, Delete/Triangle slot deletion, and full mouse support.
 bool HandleChoiceEvent(const SDL_Event& event) {
-    int move = 0, finish = 0; // finish: 1 accept, 2 cancel
+    ImGuiIO& io = ImGui::GetIO();
+
+    // Always allow screenshots (F12) and fullscreen toggle (F11 / Alt+Enter)
+    if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat) {
+        if (event.key.key == SDLK_F12) {
+            RequestScreenshot();
+            return true;
+        }
+        if (event.key.key == SDLK_F11 ||
+            (event.key.key == SDLK_RETURN && (event.key.mod & SDL_KMOD_ALT) != 0)) {
+            auto& dm = Ps4RtSettings::Get().display_mode;
+            dm.store(dm.load() == Ps4RtGraphics::Windowed ? Ps4RtGraphics::Borderless : Ps4RtGraphics::Windowed);
+            Ps4RtSettings::Save();
+            return true;
+        }
+    }
+
+    // Forward mouse events to ImGui so clicking cards, buttons, and wheel scrolling work natively
+    if (event.type == SDL_EVENT_MOUSE_MOTION) {
+        const float density = PixelDensity(event.motion.windowID);
+        io.AddMousePosEvent(event.motion.x * density, event.motion.y * density);
+        return true;
+    }
+    if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN || event.type == SDL_EVENT_MOUSE_BUTTON_UP) {
+        const int button = event.button.button == SDL_BUTTON_LEFT    ? 0
+                           : event.button.button == SDL_BUTTON_RIGHT  ? 1
+                           : event.button.button == SDL_BUTTON_MIDDLE ? 2
+                                                                      : -1;
+        if (button >= 0) {
+            io.AddMouseButtonEvent(button, event.type == SDL_EVENT_MOUSE_BUTTON_DOWN);
+        }
+        return true;
+    }
+    if (event.type == SDL_EVENT_MOUSE_WHEEL) {
+        io.AddMouseWheelEvent(event.wheel.x, event.wheel.y);
+        return true;
+    }
+    if (event.type == SDL_EVENT_GAMEPAD_REMOVED) {
+        choice_stick_dirs.erase(event.gdevice.which);
+        return true;
+    }
+
+    int move = 0;      // list/button delta
+    int finish = 0;    // 1 accept, 2 cancel
+    bool want_del = false;
+
+    const bool south_ok = ConfirmIsSouthImpl();
+    const u8 ok_btn = south_ok ? SDL_GAMEPAD_BUTTON_SOUTH : SDL_GAMEPAD_BUTTON_EAST;
+    const u8 cancel_btn = south_ok ? SDL_GAMEPAD_BUTTON_EAST : SDL_GAMEPAD_BUTTON_SOUTH;
+
     if (event.type == SDL_EVENT_KEY_DOWN) {
         const SDL_Keycode key = event.key.key;
-        move = key == SDLK_UP || key == SDLK_W ? -1 : key == SDLK_DOWN || key == SDLK_S ? 1 : 0;
-        finish = key == SDLK_RETURN || key == SDLK_KP_ENTER || key == SDLK_SPACE ? 1
-                 : key == SDLK_ESCAPE || key == SDLK_BACKSPACE                   ? 2
-                                                                                 : 0;
+        if (save_delete_confirm_open) {
+            if (key == SDLK_LEFT || key == SDLK_A || key == SDLK_UP || key == SDLK_W) move = -1;
+            else if (key == SDLK_RIGHT || key == SDLK_D || key == SDLK_DOWN || key == SDLK_S || key == SDLK_TAB) move = 1;
+            else if (!event.key.repeat && (key == SDLK_RETURN || key == SDLK_KP_ENTER || key == SDLK_SPACE)) finish = 1;
+            else if (!event.key.repeat && (key == SDLK_ESCAPE || key == SDLK_BACKSPACE)) finish = 2;
+        } else if (choice_is_save_dialog) {
+            if (key == SDLK_UP || key == SDLK_W) move = -1;
+            else if (key == SDLK_DOWN || key == SDLK_S) move = 1;
+            else if (key == SDLK_PAGEUP) move = -5;
+            else if (key == SDLK_PAGEDOWN) move = 5;
+            else if (key == SDLK_HOME) move = -9999;
+            else if (key == SDLK_END) move = 9999;
+            else if (!event.key.repeat && key == SDLK_DELETE) want_del = true;
+            else if (!event.key.repeat && (key == SDLK_RETURN || key == SDLK_KP_ENTER || key == SDLK_SPACE)) finish = 1;
+            else if (!event.key.repeat && (key == SDLK_ESCAPE || key == SDLK_BACKSPACE)) finish = 2;
+        } else {
+            if (key == SDLK_UP || key == SDLK_W || key == SDLK_LEFT || key == SDLK_A) move = -1;
+            else if (key == SDLK_DOWN || key == SDLK_S || key == SDLK_RIGHT || key == SDLK_D || key == SDLK_TAB) move = 1;
+            else if (!event.key.repeat && (key == SDLK_RETURN || key == SDLK_KP_ENTER || key == SDLK_SPACE)) finish = 1;
+            else if (!event.key.repeat && (key == SDLK_ESCAPE || key == SDLK_BACKSPACE)) finish = 2;
+        }
     } else if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
         const u8 button = event.gbutton.button;
-        move = button == SDL_GAMEPAD_BUTTON_DPAD_UP ? -1 : button == SDL_GAMEPAD_BUTTON_DPAD_DOWN ? 1 : 0;
-        finish = button == SDL_GAMEPAD_BUTTON_SOUTH ? 1 : button == SDL_GAMEPAD_BUTTON_EAST ? 2 : 0;
+        if (save_delete_confirm_open) {
+            if (button == SDL_GAMEPAD_BUTTON_DPAD_LEFT || button == SDL_GAMEPAD_BUTTON_DPAD_UP) move = -1;
+            else if (button == SDL_GAMEPAD_BUTTON_DPAD_RIGHT || button == SDL_GAMEPAD_BUTTON_DPAD_DOWN) move = 1;
+            else if (button == ok_btn) finish = 1;
+            else if (button == cancel_btn) finish = 2;
+        } else if (choice_is_save_dialog) {
+            if (button == SDL_GAMEPAD_BUTTON_DPAD_UP) move = -1;
+            else if (button == SDL_GAMEPAD_BUTTON_DPAD_DOWN) move = 1;
+            else if (button == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER) move = -5;
+            else if (button == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER) move = 5;
+            else if (button == SDL_GAMEPAD_BUTTON_NORTH) want_del = true;
+            else if (button == ok_btn) finish = 1;
+            else if (button == cancel_btn) finish = 2;
+        } else {
+            if (button == SDL_GAMEPAD_BUTTON_DPAD_UP || button == SDL_GAMEPAD_BUTTON_DPAD_LEFT) move = -1;
+            else if (button == SDL_GAMEPAD_BUTTON_DPAD_DOWN || button == SDL_GAMEPAD_BUTTON_DPAD_RIGHT) move = 1;
+            else if (button == ok_btn) finish = 1;
+            else if (button == cancel_btn) finish = 2;
+        }
+    } else if (event.type == SDL_EVENT_GAMEPAD_AXIS_MOTION) {
+        if (event.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTX || event.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTY) {
+            const bool horiz = (event.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTX);
+            int& prev = choice_stick_dirs[event.gaxis.which][horiz ? 0 : 1];
+            const int val = int(event.gaxis.value);
+            const int dir = val > 19000 ? 1 : val < -19000 ? -1 : std::abs(val) < 9000 ? 0 : prev;
+            if (dir != 0 && dir != prev) {
+                if (save_delete_confirm_open || !choice_is_save_dialog) {
+                    move = dir;
+                } else if (!horiz) {
+                    move = dir;
+                }
+            }
+            prev = dir;
+        }
+        return true;
     } else {
         return event.type == SDL_EVENT_KEY_UP || event.type == SDL_EVENT_GAMEPAD_BUTTON_UP;
     }
-    const int count = int(choice_items.size());
-    if (move && count) {
-        choice_index = (choice_index + move + count) % count;
+
+    // Brief debounce right after opening so the trigger press cannot accidentally confirm immediately
+    if (finish != 0 && (NowMs() - choice_opened_ms) < 120) {
+        return true;
     }
-    if (finish) {
-        choice_result = finish == 1 && count ? choice_index : -2;
-        choice_active = false;
-        RetireChoiceTextures();
+
+    if (save_delete_confirm_open) {
+        if (move != 0) {
+            save_delete_focus = (save_delete_focus + (move > 0 ? 1 : -1) + 2) % 2;
+            menu_sounds.Play(Ps4RtMenuSounds::Cue::Navigate);
+        }
+        if (finish == 2) {
+            menu_sounds.Play(Ps4RtMenuSounds::Cue::Cancel);
+            save_delete_confirm_open = false;
+            save_delete_target = -1;
+            save_delete_focus = 0;
+        } else if (finish == 1) {
+            if (save_delete_focus == 1) {
+                ExecutePendingSaveDelete();
+            } else {
+                menu_sounds.Play(Ps4RtMenuSounds::Cue::Cancel);
+                save_delete_confirm_open = false;
+                save_delete_target = -1;
+                save_delete_focus = 0;
+            }
+        }
+        return true;
+    }
+
+    const int count = choice_is_save_dialog ? int(save_entries.size()) : int(choice_items.size());
+    if (move != 0 && count > 0) {
+        const int prev = choice_index;
+        if (move == -9999) choice_index = 0;
+        else if (move == 9999) choice_index = count - 1;
+        else if (std::abs(move) > 1) choice_index = std::clamp(choice_index + move, 0, count - 1);
+        else choice_index = (choice_index + move + count) % count;
+        if (choice_index != prev) {
+            choice_scroll_to_selected = true;
+            menu_sounds.Play(Ps4RtMenuSounds::Cue::Navigate);
+        }
+    }
+
+    if (want_del && choice_is_save_dialog && count > 0 && save_delete_cb != nullptr) {
+        if (choice_index >= 0 && choice_index < count &&
+            save_entries[choice_index].deletable && !save_entries[choice_index].is_new) {
+            save_delete_target = choice_index;
+            save_delete_focus = 0; // default to Cancel
+            save_delete_confirm_open = true;
+            menu_sounds.Play(Ps4RtMenuSounds::Cue::Navigate);
+        } else {
+            menu_sounds.Play(Ps4RtMenuSounds::Cue::Cancel);
+        }
+        return true;
+    }
+
+    if (finish == 1) {
+        if (count > 0) {
+            menu_sounds.Play(Ps4RtMenuSounds::Cue::Confirm);
+            FinishDialog(true);
+        } else {
+            menu_sounds.Play(Ps4RtMenuSounds::Cue::Cancel);
+        }
+    } else if (finish == 2) {
+        menu_sounds.Play(Ps4RtMenuSounds::Cue::Cancel);
+        FinishDialog(false);
     }
     return true;
 }
@@ -1627,21 +2588,83 @@ bool CapturesInput() {
     return menu_open || text_entry_active || choice_active;
 }
 
+bool ConfirmIsSouth() {
+    return ConfirmIsSouthImpl();
+}
+
 void BeginChoice(const std::string& title, const std::vector<std::string>& items,
                  std::vector<Ps4RtPng::Image> pictures, int focus) {
     std::scoped_lock lock{imgui_mutex};
     RetireChoiceTextures();
+    choice_is_save_dialog = false;
+    save_entries.clear();
+    save_delete_cb = nullptr;
+    save_delete_user = nullptr;
+    save_delete_confirm_open = false;
+    save_delete_target = -1;
+    save_delete_focus = 0;
     choice_pictures = std::move(pictures);
     choice_pictures.resize(items.size());
     choice_title = title;
     choice_items = items;
     choice_index = focus >= 0 && focus < int(items.size()) ? focus : 0;
+    choice_scroll_to_selected = true;
+    choice_stick_dirs.clear();
+    choice_opened_ms = NowMs();
     choice_result = -1;
     choice_active = true;
+    if (initialized) {
+        ImGui::GetIO().ClearInputMouse();
+        ImGui::GetIO().ClearInputKeys();
+    }
 }
 
 int PollChoice() {
     return choice_result;
+}
+
+void BeginSaveDialog(int disp_type, const std::string& game_title,
+                     std::vector<SaveDialogEntry> entries, int focus,
+                     SaveDeleteFn delete_cb, void* delete_user) {
+    std::scoped_lock lock{imgui_mutex};
+    RetireChoiceTextures();
+    choice_is_save_dialog = true;
+    save_disp_type = disp_type;
+    save_game_title = game_title;
+    save_delete_cb = delete_cb;
+    save_delete_user = delete_user;
+    save_delete_confirm_open = false;
+    save_delete_target = -1;
+    save_delete_focus = 0;
+    save_chosen_dir.clear();
+    choice_items.clear();
+    choice_pictures.clear();
+    choice_pictures.reserve(entries.size());
+    for (auto& e : entries) {
+        choice_pictures.push_back(std::move(e.picture));
+    }
+    save_entries = std::move(entries);
+    choice_index = focus >= 0 && focus < int(save_entries.size()) ? focus : 0;
+    choice_scroll_to_selected = true;
+    choice_stick_dirs.clear();
+    choice_opened_ms = NowMs();
+    choice_result = -1;
+    choice_active = true;
+    if (initialized) {
+        ImGui::GetIO().ClearInputMouse();
+        ImGui::GetIO().ClearInputKeys();
+    }
+}
+
+int PollSaveDialog(std::string& out_dir) {
+    const int r = choice_result.load(std::memory_order_acquire);
+    if (r == -1) return -1;
+    std::scoped_lock lock{imgui_mutex};
+    if (r == 1) {
+        out_dir = save_chosen_dir;
+        return 1;
+    }
+    return -2;
 }
 
 void SetTextEntry(bool active, const std::string& prompt, const std::string& text) {

@@ -11,7 +11,7 @@
 /* Universal AOB-scanned built-in cheat table for SRW OG: The Moon Dwellers
  * (supports CUSA04712, CUSA04713, CUSA04590, CUSA04711). Original patch logic credits: allyzc. */
 
-#define CHEAT_COUNT 6
+#define CHEAT_COUNT 7
 #define MAX_HOOKS_PER_CHEAT 2
 #define MAX_CAVE_BYTES 64
 #define MAX_HOOK_BYTES 16
@@ -159,6 +159,25 @@ static const HookSpec spec5[] = {
       c5_tmpl, sizeof(c5_tmpl), 0x0E0, 2, { { 14, 18 }, { 32, 36 } } }
 };
 
+/* Cheat 6: Infinite Allied EN (Property 0x191, unit+0x77c float ratio, ally faction unit+0x7a2 == 1) */
+static const int16_t pat6[] = {
+    0x41,0x39,0xCF,0x44,0x0F,0x4F,0xF9,0x44,0x89,0xF8,0x85,0xC9,0x74,0x1F,
+    0xC5,0xFA,0x2A,0xC0,0xC5,0xFA,0x2A,0xC9,0xC5,0xFA,0x5E,0xC1,
+    0xC4,0xC1,0x7A,0x11,0x86,0x7C,0x07,0x00,0x00,0xEB,0x15
+};
+static const uint8_t h6_off[] = { 0xC4,0xC1,0x7A,0x11,0x86,0x7C,0x07,0x00,0x00 };
+static const uint8_t c6_tmpl[] = {
+    0x41,0x80,0xBE,0xA2,0x07,0x00,0x00,0x01,       /* cmpb $1, 0x7a2(%r14) */
+    0x75,0x09,                                     /* jne +9 (skip vmaxss) */
+    0xC4,0xC1,0x7A,0x5F,0x86,0x7C,0x07,0x00,0x00,  /* vmaxss 0x77c(%r14), %xmm0, %xmm0 */
+    0xC4,0xC1,0x7A,0x11,0x86,0x7C,0x07,0x00,0x00,  /* vmovss %xmm0, 0x77c(%r14) */
+    0xE9,0x00,0x00,0x00,0x00                       /* jmp ret_target */
+};
+static const HookSpec spec6[] = {
+    { pat6, sizeof(pat6)/sizeof(pat6[0]), 26, sizeof(h6_off), h6_off,
+      c6_tmpl, sizeof(c6_tmpl), 0x120, 1, { { 29, 33 } } }
+};
+
 static const CheatSpec cheat_specs[CHEAT_COUNT] = {
     { 1, spec0 },
     { 1, spec1 },
@@ -166,6 +185,7 @@ static const CheatSpec cheat_specs[CHEAT_COUNT] = {
     { 1, spec3 },
     { 1, spec4 },
     { 1, spec5 },
+    { 1, spec6 },
 };
 
 static pthread_mutex_t cheat_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -349,8 +369,8 @@ void srwogmd_cheats_init(unsigned char *image, uint64_t image_size) {
             DWORD old_prot = 0;
             VirtualProtect(cave_page, 0x1000, PAGE_EXECUTE_READ, &old_prot);
             available = 1;
-            printf("Cheats: universal AOB table ready (6 entries, cave=%p, all OFF by default)\n",
-                   (void *)cave_page);
+            printf("Cheats: universal AOB table ready (%d entries, cave=%p, all OFF by default)\n",
+                   CHEAT_COUNT, (void *)cave_page);
         }
     }
     pthread_mutex_unlock(&cheat_lock);

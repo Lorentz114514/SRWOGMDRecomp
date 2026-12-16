@@ -133,6 +133,32 @@ int runtime_savedata_icon(int32_t user, const char *dir, char *out, size_t size)
     snprintf(out,size,"%s/%s.sce_sys/icon0.png",base,dir);
     return 0;
 }
+/* Delete a non-system, non-mounted save slot directly from SaveDataDialog UI. Returns 0 on success. */
+int runtime_savedata_delete_dir(int32_t user, const char *dir) {
+    if (!dir || !valid_name(dir,32)) return -1;
+    if (!strcmp(dir,"SAVEDATA-OMI-SYS")) return -2; /* never allow deleting system data from dialog */
+    char base[600], host[640], meta[680];
+    root(user,NULL,base,sizeof(base));
+    snprintf(host,sizeof(host),"%s/%s",base,dir);
+    snprintf(meta,sizeof(meta),"%s/%s.sce_sys",base,dir);
+    pthread_mutex_lock(&lock);
+    for (int i=0;i<SLOTS;++i) {
+        if (slots[i].used && !strcmp(slots[i].host,host)) {
+            pthread_mutex_unlock(&lock);
+            return -3; /* currently mounted */
+        }
+    }
+    struct stat st;
+    if (stat(host,&st)) {
+        pthread_mutex_unlock(&lock);
+        return -4; /* not found */
+    }
+    remove_tree(host);
+    remove_tree(meta);
+    pthread_mutex_unlock(&lock);
+    printf("Runtime: save data '%s' deleted (via SaveDataDialog)\n",dir);
+    return 0;
+}
 static ABI int32_t save_initialize(const void *param) { (void)param; initialized=1; return 0; }
 static ABI int32_t save_terminate(void) {
     if (!initialized) return ERR_NOT_INITIALIZED;

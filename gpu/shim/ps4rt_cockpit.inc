@@ -360,7 +360,7 @@ void CockpitCheats() {
             const wchar_t* title[5];
             const wchar_t* detail[5];
         };
-        static const CheatUiText kCheats[6] = {
+        static const CheatUiText kCheats[7] = {
             {{L"能力界面獲得經驗（每級+1000）", L"能力界面获得经验（每级+1000）", L"能力画面で経験値獲得（+1000）", L"능력 화면 경험치 획득 (+1000)", L"Ability Screen EXP (+1000)"},
              {L"查看機師能力時自動增加 1000 經驗值並提升等級。", L"查看机师能力时自动增加 1000 经验值并提升等级。", L"パイロット能力表示時にEXPを+1000加算します。", L"파일럿 능력 확인 시 EXP +1000을 추가합니다.", L"Grants +1000 EXP when opening the pilot ability screen."}},
             {{L"我方 HP 不減（無限 HP）", L"我方 HP 不减（无限 HP）", L"味方HP減らない", L"아군 HP 무한", L"Infinite Allied HP"},
@@ -372,7 +372,9 @@ void CockpitCheats() {
             {{L"最大機師養成點數 PP（9,999）", L"最大机师养成点数 PP（9,999）", L"PP最大（9,999）", L"최대 PP (9,999)", L"Max Pilot PP (9,999)"},
              {L"查看機師能力畫面時將該機師 PP 設為 9,999。", L"查看机师能力画面时将该机师 PP 设为 9,999。", L"パイロット能力表示時にPPを9,999に設定します。", L"파일럿 능력 확인 시 PP를 9,999로 설정합니다.", L"Sets pilot PP to 9,999 on the ability screen."}},
             {{L"敵我雙方不死（最低保留 100 HP）", L"敌我双方不死（最低保留 100 HP）", L"敵味方HP最低100残り", L"피아 모두 불사 (최소 HP 100)", L"Both Sides Undying (Min 100 HP)"},
-             {L"敵我任何機體受擊後至少保留 100 HP，方便反覆刷級與養成。", L"敌我任何机体受击后至少保留 100 HP，方便反复刷级与养成。", L"敵味方ともにHPが100未満にならないようにします。", L"적과 아군 모두 HP가 100 미만으로 내려가지 않습니다.", L"Clamps post-damage HP to at least 100 for both allies and enemies."}}
+             {L"敵我任何機體受擊後至少保留 100 HP，方便反覆刷級與養成。", L"敌我任何机体受击后至少保留 100 HP，方便反复刷级与养成。", L"敵味方ともにHPが100未満にならないようにします。", L"적과 아군 모두 HP가 100 미만으로 내려가지 않습니다.", L"Clamps post-damage HP to at least 100 for both allies and enemies."}},
+            {{L"我方 EN 不減（無限 EN）", L"我方 EN 不减（无限 EN）", L"味方EN減らない", L"아군 EN 무한", L"Infinite Allied EN"},
+             {L"我方機體使用武器或行動時不消耗 EN（補給恢復仍正常生效）。", L"我方机体使用武器或行动时不消耗 EN（补给恢复仍正常生效）。", L"味方機体のEN消費を防ぎます（回復は通常通り適用）。", L"아군 기체의 EN이 감소하지 않습니다 (보급 회복은 정상 적용).", L"Prevents allied units from losing EN when firing weapons or moving."}}
         };
         const wchar_t* intro[5] = {
             L"預設關閉所有作弊項以保持原汁原味，切換立即生效。金手指原作者致謝：allyzc",
@@ -389,11 +391,11 @@ void CockpitCheats() {
             L"Cheats are locked by the launcher setting (Cheats/Enabled = false). Enable it in RecompLauncher settings to toggle."
         };
         const wchar_t* unavail_msg[5] = {
-            L"當前遊戲版本不支援此內建金手指（需港版繁中 CUSA04712 v1.01）。",
-            L"当前游戏版本不支持此内置金手指（需港版繁中 CUSA04712 v1.01）。",
-            L"このゲームバージョンは内蔵チート非対応です（CUSA04712 v1.01専用）。",
-            L"현재 게임 버전에서는 내장 치트를 지원하지 않습니다 (CUSA04712 v1.01 전용).",
-            L"Built-in cheats unavailable for this executable (requires CUSA04712 v1.01)."
+            L"當前遊戲執行檔未能匹配內建金手指特徵碼。",
+            L"当前游戏执行档未能匹配内置金手指特征码。",
+            L"この実行ファイルでは内蔵チートのパターンが一致しませんでした。",
+            L"현재 실행 파일에서 내장 치트 패턴을 찾을 수 없습니다.",
+            L"Built-in cheats unavailable: AOB patterns did not match this executable."
         };
         const wchar_t* hdr[5] = {L"內建修改器 (F1)", L"内置修改器 (F1)", L"内蔵チート (F1)", L"내장 치트 (F1)", L"Built-in Cheats (F1)"};
         const wchar_t* lbl_on[5] = {L"已開啟", L"已开启", L"ON", L"켜짐", L"Enabled"};
