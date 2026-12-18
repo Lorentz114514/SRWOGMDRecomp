@@ -391,8 +391,10 @@ def scn_recomp_name(idx):
 
 def savedata_root(path):
     """由任意 PS3 槽目录反推 savedata 根目录。"""
-    path = os.path.normpath(path or "")
-    if not path:
+    if not path or not str(path).strip():
+        return ""
+    path = os.path.normpath(path)
+    if not path or path == ".":
         return ""
     if os.path.basename(path).upper().startswith("BLJS10335_"):
         return os.path.dirname(path)
@@ -405,8 +407,10 @@ def savedata_root(path):
 
 def recomp_root(path):
     """由任意 recomp 槽目录反推 CUSA04712 目录。"""
-    path = os.path.normpath(path or "")
-    if not path:
+    if not path or not str(path).strip():
+        return ""
+    path = os.path.normpath(path)
+    if not path or path == ".":
         return ""
     base = os.path.basename(path)
     upper = base.upper()
@@ -580,15 +584,26 @@ def process_running(exe_name):
     """用 Windows 内置 tasklist 判断指定进程是否在运行（本工具仅支持 Windows）。"""
     if not exe_name:
         return False
+    target = os.path.basename(str(exe_name)).strip().lower()
+    if not target:
+        return False
     try:
         out = subprocess.run(
-            ["tasklist", "/FI", "IMAGENAME eq %s" % exe_name],
+            ["tasklist", "/NH", "/FO", "CSV", "/FI", "IMAGENAME eq %s" % target],
             capture_output=True, text=True, encoding="mbcs", errors="replace",
             creationflags=0x08000000,
         ).stdout
-        return exe_name.lower().split(".")[0] in (out or "").lower()
     except Exception:
         return False
+    # CSV 首列即映像名；逐行精确比较，避免前缀匹配误判（如 foo.exe 命中 foo2.exe）
+    for line in (out or "").splitlines():
+        line = line.strip()
+        if not line.startswith('"'):
+            continue
+        name = line.split('","')[0].strip('"').strip().lower()
+        if name == target:
+            return True
+    return False
 
 
 def game_running():
@@ -615,18 +630,18 @@ def sce_sys_dir(data_dir):
 
 
 def backup_base_dir():
-    """备份根目录：优先用户临时目录，其次本地应用数据目录。
+    """备份根目录：优先本地应用数据目录，其次用户临时目录。
 
     刻意不放在程序目录（RecompLauncher 的 {install} 可能只读），
     也不放在 saves\\ 内部（避免拖慢启动器的云备份）。
     """
     cands = []
-    tmp = os.environ.get("TEMP") or os.environ.get("TMP")
-    if tmp:
-        cands.append(os.path.join(tmp, BACKUP_DIR_NAME))
     local = os.environ.get("LOCALAPPDATA")
     if local:
         cands.append(os.path.join(local, BACKUP_DIR_NAME))
+    tmp = os.environ.get("TEMP") or os.environ.get("TMP")
+    if tmp:
+        cands.append(os.path.join(tmp, BACKUP_DIR_NAME))
     cands.append(os.path.join(os.path.expanduser("~"), BACKUP_DIR_NAME))
     for c in cands:
         try:
@@ -643,8 +658,8 @@ def backup_target(dst_dir, log):
         return None
     base = backup_base_dir()
     if not base:
-        log("[备份] 无法创建备份目录，跳过备份")
-        return None
+        log("[备份] 无法创建备份目录，已中止写入")
+        raise RuntimeError("无法创建备份目录，已中止写入")
     # 同一秒内重复执行时追加序号，避免目录名冲突
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     root = os.path.join(base, stamp)
@@ -841,6 +856,9 @@ class App(tk.Tk):
         if not chosen:
             return
         chosen = os.path.normpath(chosen)
+        # 选中 .sce_sys 元数据目录时先剥离后缀，避免把 PS4 侧指向 .sce_sys 内部
+        if var is self.var_ps4 and chosen.upper().endswith(".SCE_SYS"):
+            chosen = chosen[:-len(".sce_sys")]
         var.set(chosen)
         # 选择目录后立即刷新：PS3 侧重新枚举槽位，PS4 侧按槽目录名回填 recomp 槽名
         if var is self.var_ps3:
@@ -1014,7 +1032,7 @@ class App(tk.Tk):
             if create:
                 tmpl = os.path.join(recomp_root(ps4), RECOMP_SYS_SLOT + ".sce_sys")
                 create_recomp_slot(dst, tmpl, self.log)
-            if self.var_backup.get():
+            if self.var_backup.get() and not create:
                 backup_target(dst, self.log)
 
             for name in files:
