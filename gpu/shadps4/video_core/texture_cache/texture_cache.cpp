@@ -1599,6 +1599,7 @@ void TextureCache::UntrackImageTail(ImageId image_id) {
 }
 
 void TextureCache::GarbageCollectImages() {
+    const bool oom_emergency = runtime.TakeOomGc();
 
     if (instance.CanReportMemoryUsage()) {
         total_used_memory = instance.GetDeviceMemoryUsage();
@@ -1621,39 +1622,57 @@ void TextureCache::GarbageCollectImages() {
             }
         }
     }
-    if (total_used_memory < trigger_gc_memory) {
+    if (!oom_emergency && total_used_memory < trigger_gc_memory) {
         return;
     }
     std::scoped_lock lock{mutex};
+    const u64 initial_used_memory = total_used_memory;
+    u64 freed_bytes = 0;
     bool pressured = false;
     bool aggresive = false;
     u64 ticks_to_destroy = 0;
     size_t num_deletions = 0;
+    size_t max_scans = 0;
+    size_t scanned = 0;
+    const auto estimated_used = [&] {
+        return initial_used_memory > freed_bytes ? initial_used_memory - freed_bytes : 0;
+    };
 
     const auto configure = [&](bool allow_aggressive) {
-        pressured = total_used_memory >= pressure_gc_memory;
-        aggresive = allow_aggressive && total_used_memory >= critical_gc_memory;
-        ticks_to_destroy = aggresive ? 160 : pressured ? 80 : 16;
+        const u64 used = estimated_used();
+        pressured = oom_emergency || used >= pressure_gc_memory;
+        aggresive = allow_aggressive && (oom_emergency || used >= critical_gc_memory);
+        ticks_to_destroy = oom_emergency ? 8 : (pressured ? 16 : 16);
         ticks_to_destroy = std::min(ticks_to_destroy, gc_tick);
-        num_deletions = aggresive ? 40 : pressured ? 20 : 10;
+        num_deletions = oom_emergency ? 128 : (aggresive ? 48 : pressured ? 24 : 10);
+        max_scans = oom_emergency ? 1024 : (aggresive ? 512 : pressured ? 256 : 128);
+        scanned = 0;
     };
     const auto clean_up = [&](ImageId image_id) {
-        if (num_deletions == 0) {
+        if (num_deletions == 0 || scanned >= max_scans) {
             return true;
         }
-        --num_deletions;
+        ++scanned;
         auto& image = slot_images[image_id];
-        ResolveReadbacks(image.info.guest_address, image.info.guest_size, true,
-                         ReadbackSource::CacheCleanup);
         const bool download = image.SafeToDownload();
         const bool tiled = image.info.IsTiled();
+        // Do NOT consume num_deletions when skipping un-evictable tiled GPU-modified
+        // images or young GPU-modified images; otherwise 40 stale tiled images at the
+        // head of the LRU block eviction of all clean textures behind them forever.
         if (tiled && download) {
-            // This is a workaround for now. We can't handle non-linear image downloads.
             return false;
         }
-        if (download && !pressured) {
-            return false;
+        if (download) {
+            if (!pressured) {
+                return false;
+            }
+            const u64 min_download_age = aggresive ? 160 : 80;
+            if (gc_tick - image.lru_touched_tick < min_download_age) {
+                return false;
+            }
         }
+        ResolveReadbacks(image.info.guest_address, image.info.guest_size, true,
+                         ReadbackSource::CacheCleanup);
         if (download) {
             // ps4rt: synchronously, while the image still protects its pages. A deferred
             // write-back landed after FreeImage had unprotected them, over whatever the game
@@ -1661,15 +1680,20 @@ void TextureCache::GarbageCollectImages() {
             DownloadImageMemory(image_id, true);
             ++gc_downloads;
         }
+        const u64 image_bytes =
+            std::max<u64>(image.GetHostImageSize(), Common::AlignUp(image.info.guest_size, 1024));
+        freed_bytes += image_bytes;
+        --num_deletions;
         ++gc_evictions;
         FreeImage(image_id);
-        if (total_used_memory < critical_gc_memory) {
+        const u64 used = estimated_used();
+        if (!oom_emergency && used < critical_gc_memory) {
             if (aggresive) {
                 num_deletions >>= 2;
                 aggresive = false;
                 return false;
             }
-            if (pressured && total_used_memory < pressure_gc_memory) {
+            if (pressured && used < pressure_gc_memory) {
                 num_deletions >>= 1;
                 pressured = false;
             }
@@ -1681,21 +1705,24 @@ void TextureCache::GarbageCollectImages() {
     configure(false);
     lru_cache.ForEachItemBelow(gc_tick - ticks_to_destroy, clean_up);
 
-    if (total_used_memory >= critical_gc_memory) {
-        // If we are still over the critical limit, run an aggressive GC
+    if (oom_emergency || estimated_used() >= critical_gc_memory) {
+        // If we are still over the critical limit (or recovering from OOM), run an aggressive GC
         configure(true);
         lru_cache.ForEachItemBelow(gc_tick - ticks_to_destroy, clean_up);
     }
     // ps4rt: evictions under memory pressure, at most every 5 s (PS4RT_FRAME_STATS or not).
-    if (pressured || gc_downloads != 0) {
+    if (oom_emergency || pressured || gc_downloads != 0) {
         const auto now = std::chrono::steady_clock::now();
-        if (now - gc_report_time >= std::chrono::seconds(5)) {
-            std::printf("Texture cache: memory pressure, %llu of %llu MiB (critical %llu): "
-                        "%llu images evicted, %llu written back since the last report\n",
-                        (unsigned long long)(total_used_memory >> 20),
+        if (oom_emergency || now - gc_report_time >= std::chrono::seconds(5)) {
+            std::printf("Texture cache: %s, %llu of %llu MiB (critical %llu): "
+                        "%llu images evicted (%llu MiB this pass), %llu written back since the last report\n",
+                        oom_emergency ? "OOM emergency GC" : "memory pressure",
+                        (unsigned long long)(initial_used_memory >> 20),
                         (unsigned long long)(pressure_gc_memory >> 20),
                         (unsigned long long)(critical_gc_memory >> 20),
-                        (unsigned long long)gc_evictions, (unsigned long long)gc_downloads);
+                        (unsigned long long)gc_evictions,
+                        (unsigned long long)(freed_bytes >> 20),
+                        (unsigned long long)gc_downloads);
             gc_report_time = now;
             gc_evictions = gc_downloads = 0;
         }

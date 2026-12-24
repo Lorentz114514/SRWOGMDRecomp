@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <atomic>
 #include "common/types.h"
 #include "video_core/buffer_cache/buffer.h"
 #include "video_core/renderer_vulkan/vk_barrier_tracker.h"
@@ -100,10 +101,18 @@ public:
             image_access_hook(image_access_context);
         }
     }
+    /// ps4rt: signal TextureCache to run an emergency GC pass on the next submit after an OOM.
+    void RequestOomGc() noexcept {
+        oom_pressure_pending.store(true, std::memory_order_release);
+    }
+    bool TakeOomGc() noexcept {
+        return oom_pressure_pending.exchange(false, std::memory_order_acq_rel);
+    }
 
 private:
     void (*image_access_hook)(void*) = nullptr;
     void* image_access_context = nullptr;
+    std::atomic<bool> oom_pressure_pending{false};
     const Instance& instance;
     Scheduler& scheduler;
     std::unique_ptr<VideoCore::BlitHelper> blit_helper;

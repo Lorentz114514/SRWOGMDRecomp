@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "ps4rt_toggles.h"
+#include <chrono>
+#include <cstdio>
 #include <ranges>
 #include "common/assert.h"
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
@@ -100,15 +102,19 @@ void UniqueImage::Destroy() {
 }
 
 void UniqueImage::Create(const vk::ImageCreateInfo& image_ci) {
-    const auto result=TryCreate(image_ci);
-    ASSERT_MSG(result==vk::Result::eSuccess,"Failed allocating image with error {}",vk::to_string(result));
+    vk::Result result = TryCreate(image_ci, true);
+    if (result == vk::Result::eErrorOutOfDeviceMemory) {
+        result = TryCreate(image_ci, false);
+    }
+    ASSERT_MSG(result == vk::Result::eSuccess, "Failed allocating image with error {}",
+               vk::to_string(result));
 }
 
-vk::Result UniqueImage::TryCreate(const vk::ImageCreateInfo& image_ci) {
+vk::Result UniqueImage::TryCreate(const vk::ImageCreateInfo& image_ci, bool within_budget) {
     this->image_ci = image_ci;
     ASSERT(!image);
     const VmaAllocationCreateInfo alloc_ci = {
-        .flags = VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT,
+        .flags = within_budget ? VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT : 0u,
         .usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE,
         .requiredFlags = 0,
         .preferredFlags = 0,
@@ -213,7 +219,25 @@ Image::Image(const Vulkan::Instance& instance, Vulkan::Runtime& runtime_,
     backing = &backing_images.emplace_back();
     backing->num_samples = info.num_samples;
     backing->image = UniqueImage{instance.GetDevice(), instance.GetAllocator()};
-    backing->image.Create(image_ci);
+    vk::Result create_result = backing->image.TryCreate(image_ci, true);
+    if (create_result == vk::Result::eErrorOutOfDeviceMemory) {
+        // Signal TextureCache to run an aggressive GC on the next safe point (avoid
+        // re-entering TextureCache::mutex or submitting an open command buffer here),
+        // then retry without the strict budget cap before giving up.
+        runtime->RequestOomGc();
+        static auto last_oom_log = std::chrono::steady_clock::time_point{};
+        const auto now = std::chrono::steady_clock::now();
+        if (now - last_oom_log >= std::chrono::seconds(5)) {
+            last_oom_log = now;
+            std::printf("Texture cache: VRAM budget hit allocating %ux%ux%u (%s); "
+                        "requesting aggressive GC and retrying without strict budget\n",
+                        info.size.width, info.size.height, info.size.depth,
+                        vk::to_string(info.pixel_format).c_str());
+        }
+        create_result = backing->image.TryCreate(image_ci, false);
+    }
+    ASSERT_MSG(create_result == vk::Result::eSuccess, "Failed allocating image with error {}",
+               vk::to_string(create_result));
 
     Vulkan::SetObjectName(instance.GetDevice(), GetImage(),
                           "Image {}x{}x{} {} {} {:#x}:{:#x} L:{} M:{} S:{}", info.size.width,

@@ -25,9 +25,10 @@ namespace {
 // ~2 ms per 16 MiB block. Streaming bursts a few seconds apart re-created the blocks trimmed
 // in between and copies into them ran at 0.3 GB/s (stutter). Blocks now live 30 s idle, the
 // upload ring keeps PS4RT_STAGING_KEEP_MB (512) and is populated at startup.
-constexpr u64 RING_IDLE_FRAMES = 3000;
-constexpr u64 LARGE_IDLE_FRAMES = 3000;
+constexpr u64 RING_IDLE_FRAMES = 1800;
+constexpr u64 LARGE_IDLE_FRAMES = 1200;
 constexpr u64 PREWARM_BLOCKS = 8;
+constexpr u64 SECONDARY_RING_KEEP_BLOCKS = 2;
 constexpr u64 LARGE_MIN_GRANULARITY = 64_KB;
 constexpr u64 BLOCK_SIZE = 16_MB;
 
@@ -41,7 +42,7 @@ u64 RoundAllocationSize(u64 size) {
 StagingBufferPool::StagingBufferPool(const Instance& instance_, Scheduler& scheduler_)
     : instance{instance_}, scheduler{scheduler_} {
     const char* env = std::getenv("PS4RT_STAGING_KEEP_MB");
-    keep_blocks = (env ? std::strtoull(env, nullptr, 10) : 512) * 1_MB / BLOCK_SIZE;
+    keep_blocks = (env ? std::strtoull(env, nullptr, 10) : 256) * 1_MB / BLOCK_SIZE;
     Ring& ring = rings[u32(MemoryType::HostUncached)];
     for (u64 i = 0; i < PREWARM_BLOCKS; ++i) {
         auto& block = ring.blocks.emplace_back(Block{
@@ -161,8 +162,10 @@ void StagingBufferPool::FreeDeferred(const StagingBufferRef& ref) {
 
 void StagingBufferPool::TickFrame() {
     ++frame;
-    for (Ring& ring : rings) {
-        TrimRing(ring);
+    for (size_t i = 0; i < NUM_TYPES; ++i) {
+        const u64 ring_keep =
+            i == size_t(MemoryType::HostUncached) ? keep_blocks : SECONDARY_RING_KEEP_BLOCKS;
+        TrimRing(rings[i], ring_keep);
     }
     for (auto& cache : large_caches) {
         TrimLarge(cache);
@@ -170,11 +173,11 @@ void StagingBufferPool::TickFrame() {
     PublishStats();
 }
 
-void StagingBufferPool::TrimRing(Ring& ring) {
+void StagingBufferPool::TrimRing(Ring& ring, u64 ring_keep_blocks) {
     auto& blocks = ring.blocks;
     for (size_t i = blocks.size(); i-- > 0;) {
         const Block& block = blocks[i];
-        if (blocks.size() <= keep_blocks || frame - block.last_used_frame < RING_IDLE_FRAMES ||
+        if (blocks.size() <= ring_keep_blocks || frame - block.last_used_frame < RING_IDLE_FRAMES ||
             !scheduler.IsFree(block.buffer->LastTick())) {
             continue;
         }

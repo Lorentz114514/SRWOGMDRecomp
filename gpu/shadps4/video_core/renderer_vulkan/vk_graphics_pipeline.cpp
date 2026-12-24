@@ -186,6 +186,7 @@ GraphicsPipeline::GraphicsPipeline(
 
     boost::container::static_vector<vk::PipelineShaderStageCreateInfo, MaxShaderStages>
         shader_stages;
+    boost::container::static_vector<vk::UniqueShaderModule, 3> aux_modules;
     auto stage = u32(Shader::SwStage::Vertex);
     if (infos[stage]) {
         shader_stages.emplace_back(vk::PipelineShaderStageCreateInfo{
@@ -215,9 +216,10 @@ GraphicsPipeline::GraphicsPipeline(
             const auto& fs_info = runtime_infos[u32(Shader::SwStage::Fragment)].hw.fs;
             sdata.tcs = Shader::Backend::SPIRV::EmitAuxilaryTessShader(type, fs_info);
         }
+        aux_modules.emplace_back(CompileSPV(sdata.tcs, instance.GetDevice()), instance.GetDevice());
         shader_stages.emplace_back(vk::PipelineShaderStageCreateInfo{
             .stage = vk::ShaderStageFlagBits::eTessellationControl,
-            .module = CompileSPV(sdata.tcs, instance.GetDevice()),
+            .module = *aux_modules.back(),
             .pName = "main",
         });
     }
@@ -234,9 +236,10 @@ GraphicsPipeline::GraphicsPipeline(
             sdata.tes = Shader::Backend::SPIRV::EmitAuxilaryTessShader(
                 AuxShaderType::PassthroughTES, fs_info);
         }
+        aux_modules.emplace_back(CompileSPV(sdata.tes, instance.GetDevice()), instance.GetDevice());
         shader_stages.emplace_back(vk::PipelineShaderStageCreateInfo{
             .stage = vk::ShaderStageFlagBits::eTessellationEvaluation,
-            .module = CompileSPV(sdata.tes, instance.GetDevice()),
+            .module = *aux_modules.back(),
             .pName = "main",
         });
     }
@@ -253,9 +256,10 @@ GraphicsPipeline::GraphicsPipeline(
 
             sdata.fragment = Shader::Backend::SPIRV::EmitDiscardFragmentShader(vs.outputs);
         }
+        aux_modules.emplace_back(CompileSPV(sdata.fragment, instance.GetDevice()), instance.GetDevice());
         shader_stages.emplace_back(vk::PipelineShaderStageCreateInfo{
             .stage = vk::ShaderStageFlagBits::eFragment,
-            .module = CompileSPV(sdata.fragment, instance.GetDevice()),
+            .module = *aux_modules.back(),
             .pName = "main",
         });
     }

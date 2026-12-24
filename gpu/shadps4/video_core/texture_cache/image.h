@@ -64,7 +64,7 @@ struct UniqueImage {
 
     void Create(const vk::ImageCreateInfo& image_ci);
     /// Nonfatal allocation for transactional render-preset preparation.
-    vk::Result TryCreate(const vk::ImageCreateInfo& image_ci);
+    vk::Result TryCreate(const vk::ImageCreateInfo& image_ci, bool within_budget = true);
 
     void Destroy();
 

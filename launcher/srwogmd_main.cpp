@@ -906,9 +906,27 @@ int run_game(const fs::path& data_dir, bool check_imports, bool cpu_only) {
         sa.nLength = sizeof(sa);
         sa.bInheritHandle = TRUE;
         const fs::path log_path = data_dir / L"logs" / L"srwogmd.log";
+        const fs::path prev_log_path = data_dir / L"logs" / L"srwogmd.prev.log";
+        // Preserve the previous session's log so a crash report captured after restarting still has it.
+        std::error_code log_ec;
+        if (fs::is_regular_file(log_path, log_ec) && fs::file_size(log_path, log_ec) > 0) {
+            MoveFileExW(log_path.c_str(), prev_log_path.c_str(), MOVEFILE_REPLACE_EXISTING);
+        }
         log_file = CreateFileW(log_path.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
                                &sa, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (log_file != INVALID_HANDLE_VALUE) {
+            SYSTEMTIME st{};
+            GetSystemTime(&st);
+            char header[160]{};
+            int hlen = std::snprintf(
+                header, sizeof(header),
+                "SRWOGMDRecomp v%s launch (UTC %04u-%02u-%02u %02u:%02u:%02u)\r\n",
+                PS4RT_VERSION_STRING, st.wYear, st.wMonth, st.wDay,
+                st.wHour, st.wMinute, st.wSecond);
+            if (hlen > 0) {
+                DWORD written = 0;
+                WriteFile(log_file, header, DWORD(hlen), &written, nullptr);
+            }
             si.dwFlags = STARTF_USESTDHANDLES;
             si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
             si.hStdOutput = log_file;

@@ -278,6 +278,11 @@ static int snapshot_slot_windows(int slot) {
     printf("Runtime: save backup completed: %s\n",complete);
     result=0;
 done:
+    if (result && created) {
+        printf("Runtime: save backup failed for '%s' (errno=%d, win32=%lu); removing incomplete snapshot\n",
+               slots[slot].name, errno, (unsigned long)GetLastError());
+        compat_remove_tree(snapshot);
+    }
     return result;
 }
 
@@ -294,9 +299,17 @@ static ABI int32_t save_umount_backup(const MountPoint *point) {
     if (slot<0) {pthread_mutex_unlock(&lock);return ERR_NOT_FOUND;}
     backup_progress=0;
     const int result=snapshot_slot_windows(slot);
-    if(!result) {runtime_file_unmount(point->data);slots[slot].used=0;backup_progress=1;}
+    if (result) {
+        printf("Runtime: save backup skipped after failure for '%s'; unmounting slot so saving does not stall\n",
+               slots[slot].name);
+    }
+    /* The game has already written its files inside /savedataN; always unmount so a backup
+     * snapshot failure (file lock, MAX_PATH, etc.) cannot leave the slot wedged as ERR_BAD_MOUNTED. */
+    runtime_file_unmount(point->data);
+    slots[slot].used=0;
+    backup_progress=1;
     pthread_mutex_unlock(&lock);
-    return result?ERR_INTERNAL:0;
+    return 0;
 }
 
 /* Called before guest threads and GPU startup. This does not mount or rewrite

@@ -1430,6 +1430,14 @@ void DrawSaveDialogBox() {
         if (sel_deletable) {
             DrawKeyCapHint(dl, hcur, del_k, DlgText(L"刪除存檔", L"删除存档", L"削除", L"삭제", L"Delete"));
         }
+        if (runtime_pad_active_prompt_style() == 3) {
+            const char* mouse_hint = DlgText(L"單擊選擇 · 雙擊執行", L"单击选择 · 双击执行",
+                                             L"クリックで選択・ダブルクリックで決定",
+                                             L"클릭 선택 · 더블클릭 실행",
+                                             L"Click to select · Double-click to confirm");
+            dl->AddText(ImVec2(hcur.x + 8.0f * base_scale, hcur.y + 4.0f * base_scale),
+                        IM_COL32(158, 198, 228, 210), mouse_hint);
+        }
 
         // Clickable action buttons on the right of the footer bar
         const float fbtn_h = 38.0f * base_scale;
@@ -2595,6 +2603,10 @@ bool ConfirmIsSouth() {
 void BeginChoice(const std::string& title, const std::vector<std::string>& items,
                  std::vector<Ps4RtPng::Image> pictures, int focus) {
     std::scoped_lock lock{imgui_mutex};
+    if (menu_open) {
+        std::printf("Overlay: closed settings menu to display MsgDialog\n");
+        SetOpen(false);
+    }
     RetireChoiceTextures();
     choice_is_save_dialog = false;
     save_entries.clear();
@@ -2627,6 +2639,10 @@ void BeginSaveDialog(int disp_type, const std::string& game_title,
                      std::vector<SaveDialogEntry> entries, int focus,
                      SaveDeleteFn delete_cb, void* delete_user) {
     std::scoped_lock lock{imgui_mutex};
+    if (menu_open) {
+        std::printf("Overlay: closed settings menu to display SaveDataDialog\n");
+        SetOpen(false);
+    }
     RetireChoiceTextures();
     choice_is_save_dialog = true;
     save_disp_type = disp_type;
